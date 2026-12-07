@@ -137,11 +137,11 @@ fun WorkflowEditorScreen(
 
     if (showConstraintPicker) {
         val options: List<Pair<String, ConstraintSpec>> = listOf(
-            "Night Window (22:00–07:00)" to ConstraintSpec.TimeWindow(22, 7),
-            "Battery 0%–30%" to ConstraintSpec.BatteryRange(0, 30),
-            "Device is Charging" to ConstraintSpec.ChargingRequired(true),
-            "Wi-Fi Connected" to ConstraintSpec.WifiConnected(true),
-            "Screen is Off" to ConstraintSpec.ScreenState(false),
+            "Night Window (22:00–07:00)" to ConstraintSpec.TimeWindow(startHour = 22, endHour = 7),
+            "Battery 0%–30%" to ConstraintSpec.BatteryRange(minPercent = 0, maxPercent = 30),
+            "Device is Charging" to ConstraintSpec.ChargingRequired(mustBeCharging = true),
+            "Wi-Fi Connected" to ConstraintSpec.WifiConnected(mustBeConnected = true),
+            "Screen is Off" to ConstraintSpec.ScreenState(screenOn = false),
             "Variable Check (%mode == work)" to ConstraintSpec.VariableCheck()
         )
         PickerDialog("Add Constraint", options.map { it.first }, onDismiss = { showConstraintPicker = false }) { idx ->

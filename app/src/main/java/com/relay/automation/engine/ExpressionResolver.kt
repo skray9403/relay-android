@@ -20,7 +20,7 @@ class ExecutionContext(
 }
 
 object ExpressionResolver {
-    private val tokenRegex = Regex("(@prev|@[a-zA-Z0-9_\-]+|%[a-zA-Z0-9_]+)")
+    private val tokenRegex = Regex("""(@prev|@[a-zA-Z0-9_-]+|%[a-zA-Z0-9_]+)""")
 
     fun resolve(template: String, ctx: ExecutionContext): String {
         if (template.isEmpty()) return ""
@@ -79,10 +79,10 @@ object ExpressionResolver {
         }
     }
 
-    /** Safe recursive-descent arithmetic evaluator (+, -, *, /, parentheses). */
-    fun evalMath(expr: String): Double {
-        val tokens = expr.replace(" ", "")
-        var pos = 0
+    fun evalMath(expr: String): Double = MathParser(expr.replace(" ", "")).parseExpression()
+
+    private class MathParser(private val tokens: String) {
+        private var pos = 0
 
         fun parseExpression(): Double {
             var value = parseTerm()
@@ -96,19 +96,23 @@ object ExpressionResolver {
             return value
         }
 
-        fun parseTerm(): Double {
+        private fun parseTerm(): Double {
             var value = parseFactor()
             while (pos < tokens.length) {
                 when (tokens[pos]) {
                     '*' -> { pos++; value *= parseFactor() }
-                    '/' -> { pos++; val d = parseFactor(); value = if (d == 0.0) Double.NaN else value / d }
+                    '/' -> {
+                        pos++
+                        val d = parseFactor()
+                        value = if (d == 0.0) Double.NaN else value / d
+                    }
                     else -> break
                 }
             }
             return value
         }
 
-        fun parseFactor(): Double {
+        private fun parseFactor(): Double {
             if (pos < tokens.length && tokens[pos] == '-') {
                 pos++
                 return -parseFactor()
@@ -123,7 +127,5 @@ object ExpressionResolver {
             while (pos < tokens.length && (tokens[pos].isDigit() || tokens[pos] == '.')) pos++
             return tokens.substring(start, pos).toDoubleOrNull() ?: 0.0
         }
-
-        return parseExpression()
     }
 }
