@@ -3,6 +3,7 @@ package com.relay.automation.data
 import android.content.ContentValues
 import android.content.Context
 import com.relay.automation.model.*
+import com.relay.automation.service.TriggerScheduler
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -10,7 +11,8 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 class RelayRepository(context: Context) {
-    private val dbHelper = RelayDatabase(context.applicationContext)
+    private val appContext = context.applicationContext
+    private val dbHelper = RelayDatabase(appContext)
 
     val json = Json {
         prettyPrint = true
@@ -93,9 +95,11 @@ class RelayRepository(context: Context) {
             "workflows", null, cv, android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE
         )
         _workflows.value = loadWorkflows()
+        TriggerScheduler.syncAll(appContext, _workflows.value)
     }
 
     fun deleteWorkflow(id: String) {
+        _workflows.value.find { it.id == id }?.let { TriggerScheduler.cancelWorkflow(appContext, it) }
         dbHelper.writableDatabase.delete("workflows", "id = ?", arrayOf(id))
         _workflows.value = loadWorkflows()
     }

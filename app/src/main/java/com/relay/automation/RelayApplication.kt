@@ -5,6 +5,7 @@ import com.relay.automation.data.RelayRepository
 import com.relay.automation.engine.InteractivePromptBus
 import com.relay.automation.engine.WorkflowRunner
 import com.relay.automation.service.RelayForegroundService
+import com.relay.automation.service.TriggerScheduler
 
 class RelayApplication : Application() {
     lateinit var repository: RelayRepository
@@ -21,6 +22,7 @@ class RelayApplication : Application() {
         promptBus = InteractivePromptBus()
         runner = WorkflowRunner(this, repository, promptBus)
         repository.seedPresetsIfEmpty()
+        TriggerScheduler.syncAll(this, repository.workflows.value)
         RelayForegroundService.startIfEnabled(this)
     }
 

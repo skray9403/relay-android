@@ -14,6 +14,7 @@ class BootReceiver : BroadcastReceiver() {
         if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             RelayForegroundService.startIfEnabled(context)
             val app = RelayApplication.instance
+            TriggerScheduler.syncAll(context, app.repository.workflows.value)
             CoroutineScope(Dispatchers.IO).launch {
                 app.repository.workflows.value
                     .filter { wf -> wf.enabled && wf.triggers.any { it is TriggerSpec.BootCompleted } }
