@@ -1,0 +1,398 @@
+package com.relay.automation.engine
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.provider.Settings
+import android.speech.tts.TextToSpeech
+import android.util.Base64
+import android.view.KeyEvent
+import android.widget.Toast
+import androidx.core.app.NotificationCompat
+import com.relay.automation.backend.*
+import com.relay.automation.data.RelayRepository
+import com.relay.automation.model.ActionBlock
+import com.relay.automation.model.TypedValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.*
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.URLEncoder
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+class ActionExecutors(
+    private val context: Context,
+    private val repository: RelayRepository,
+    private val promptBus: InteractivePromptBus
+) {
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .build()
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var torchEnabled = false
+
+    suspend fun execute(block: ActionBlock, ctx: ExecutionContext): TypedValue = when (block) {
+        is ActionBlock.SetVariable -> {
+            val value = ExpressionResolver.resolve(block.valueExpr, ctx)
+            val clean = block.name.trim().removePrefix("%")
+            if (block.isGlobal) {
+                ctx.globalVars[clean] = value
+                repository.setVariable(clean, value)
+            } else {
+                ctx.localVars[clean] = value
+            }
+            TypedValue.Text(value)
+        }
+
+        is ActionBlock.ChooseMenu -> {
+            val chosen = promptBus.askMenu(block.prompt, block.options)
+                ?: throw IllegalStateException("Menu cancelled")
+            TypedValue.Text(chosen)
+        }
+
+        is ActionBlock.AskInput -> {
+            val input = promptBus.askInput(block.prompt, ExpressionResolver.resolve(block.defaultValue, ctx))
+                ?: throw IllegalStateException("Input cancelled")
+            TypedValue.Text(input)
+        }
+
+        is ActionBlock.SetRingerMode -> {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.ringerMode = when (block.mode.uppercase(Locale.US)) {
+                "SILENT" -> AudioManager.RINGER_MODE_SILENT
+                "VIBRATE" -> AudioManager.RINGER_MODE_VIBRATE
+                else -> AudioManager.RINGER_MODE_NORMAL
+            }
+            TypedValue.Text(block.mode)
+        }
+
+        is ActionBlock.SetDnd -> {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (!nm.isNotificationPolicyAccessGranted) {
+                throw SecurityException("Grant Do Not Disturb Access in Power -> Permissions")
+            }
+            val filter = when (block.mode.uppercase(Locale.US)) {
+                "OFF" -> NotificationManager.INTERRUPTION_FILTER_ALL
+                "ALARMS" -> NotificationManager.INTERRUPTION_FILTER_ALARMS
+                "NONE" -> NotificationManager.INTERRUPTION_FILTER_NONE
+                else -> NotificationManager.INTERRUPTION_FILTER_PRIORITY
+            }
+            nm.setInterruptionFilter(filter)
+            TypedValue.Text(block.mode)
+        }
+
+        is ActionBlock.SetVolume -> {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val streamType = when (block.stream.uppercase(Locale.US)) {
+                "RING" -> AudioManager.STREAM_RING
+                "ALARM" -> AudioManager.STREAM_ALARM
+                "NOTIFICATION" -> AudioManager.STREAM_NOTIFICATION
+                else -> AudioManager.STREAM_MUSIC
+            }
+            val max = am.getStreamMaxVolume(streamType)
+            val target = ((block.percent.coerceIn(0, 100) / 100f) * max).toInt()
+            am.setStreamVolume(streamType, target, 0)
+            TypedValue.Number(block.percent.toDouble())
+        }
+
+        is ActionBlock.SetBrightness -> {
+            if (!Settings.System.canWrite(context)) {
+                throw SecurityException("Grant Modify System Settings permission")
+            }
+            if (block.auto) {
+                Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC)
+            } else {
+                Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+                val value = ((block.percent.coerceIn(1, 100) / 100f) * 255f).toInt()
+                Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, value)
+            }
+            TypedValue.Number(block.percent.toDouble())
+        }
+
+        is ActionBlock.ToggleFlashlight -> {
+            val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val cameraId = cm.cameraIdList.firstOrNull { id ->
+                cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            } ?: throw IllegalStateException("No camera flash available")
+            val next = when (block.state.uppercase(Locale.US)) {
+                "ON" -> true
+                "OFF" -> false
+                else -> !torchEnabled
+            }
+            cm.setTorchMode(cameraId, next)
+            torchEnabled = next
+            TypedValue.Bool(next)
+        }
+
+        is ActionBlock.MediaControl -> {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val keyCode = when (block.command.uppercase(Locale.US)) {
+                "NEXT" -> KeyEvent.KEYCODE_MEDIA_NEXT
+                "PREVIOUS" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+                else -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+            }
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+            TypedValue.Text(block.command)
+        }
+
+        is ActionBlock.Vibrate -> {
+            @Suppress("DEPRECATION")
+            val vib = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            vib?.vibrate(VibrationEffect.createOneShot(block.durationMs.coerceIn(20L, 5000L), VibrationEffect.DEFAULT_AMPLITUDE))
+            TypedValue.Empty
+        }
+
+        is ActionBlock.SpeakText -> {
+            val text = ExpressionResolver.resolve(block.textExpr, ctx)
+            withContext(Dispatchers.Main) {
+                var tts: TextToSpeech? = null
+                tts = TextToSpeech(context) { status ->
+                    if (status == TextToSpeech.SUCCESS) {
+                        tts?.language = Locale.getDefault()
+                        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "relay_tts")
+                    }
+                }
+            }
+            TypedValue.Text(text)
+        }
+
+        is ActionBlock.HttpRequest -> {
+            val url = ExpressionResolver.resolve(block.urlExpr, ctx)
+            val bodyStr = ExpressionResolver.resolve(block.bodyExpr, ctx)
+            val builder = Request.Builder().url(url)
+            block.headers.forEach { (k, v) -> builder.addHeader(k, ExpressionResolver.resolve(v, ctx)) }
+            val method = block.method.uppercase(Locale.US)
+            if (method in listOf("POST", "PUT", "PATCH")) {
+                builder.method(method, bodyStr.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            } else {
+                builder.method(method, null)
+            }
+            httpClient.newCall(builder.build()).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                ctx.localVars["http_status"] = resp.code.toString()
+                if (text.trimStart().startsWith("{") || text.trimStart().startsWith("[")) {
+                    TypedValue.Json(text)
+                } else {
+                    TypedValue.Text(text)
+                }
+            }
+        }
+
+        is ActionBlock.JsonExtract -> {
+            val raw = ExpressionResolver.resolve(block.inputExpr, ctx)
+            val root = Json.parseToJsonElement(raw)
+            var current: JsonElement = root
+            for (segment in block.path.split(".").filter { it.isNotBlank() }) {
+                current = when (current) {
+                    is JsonObject -> current[segment] ?: JsonNull
+                    is JsonArray -> segment.toIntOrNull()?.let { idx -> current.getOrNull(idx) } ?: JsonNull
+                    else -> JsonNull
+                }
+            }
+            val result = when (current) {
+                is JsonPrimitive -> current.content
+                is JsonNull -> ""
+                else -> current.toString()
+            }
+            TypedValue.Text(result)
+        }
+
+        is ActionBlock.TextTransform -> {
+            val input = ExpressionResolver.resolve(block.inputExpr, ctx)
+            val a1 = ExpressionResolver.resolve(block.arg1, ctx)
+            val a2 = ExpressionResolver.resolve(block.arg2, ctx)
+            val out = when (block.operation.uppercase(Locale.US)) {
+                "UPPER" -> input.uppercase(Locale.getDefault())
+                "LOWER" -> input.lowercase(Locale.getDefault())
+                "TRIM" -> input.trim()
+                "REPLACE" -> input.replace(a1, a2)
+                "REGEX_EXTRACT" -> Regex(a1).find(input)?.value.orEmpty()
+                "URL_ENCODE" -> URLEncoder.encode(input, "UTF-8")
+                "BASE64_ENCODE" -> Base64.encodeToString(input.toByteArray(), Base64.NO_WRAP)
+                "BASE64_DECODE" -> String(Base64.decode(input, Base64.DEFAULT))
+                else -> a1.ifBlank { input }
+            }
+            TypedValue.Text(out)
+        }
+
+        is ActionBlock.MathEval -> {
+            val resolved = ExpressionResolver.resolve(block.expression, ctx)
+            TypedValue.Number(ExpressionResolver.evalMath(resolved))
+        }
+
+        is ActionBlock.ClipboardAction -> {
+            withContext(Dispatchers.Main) {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                if (block.write) {
+                    val value = ExpressionResolver.resolve(block.textExpr, ctx)
+                    cm.setPrimaryClip(ClipData.newPlainText("Relay", value))
+                    TypedValue.Text(value)
+                } else {
+                    val clip = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                    TypedValue.Text(clip)
+                }
+            }
+        }
+
+        is ActionBlock.LaunchApp -> {
+            val launchIntent = context.packageManager.getLaunchIntentForPackage(block.packageName)
+                ?: throw IllegalStateException("App not found: ${block.packageName}")
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(launchIntent)
+            TypedValue.Text(block.packageName)
+        }
+
+        is ActionBlock.OpenUrl -> {
+            val url = ExpressionResolver.resolve(block.urlExpr, ctx)
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            TypedValue.Url(url)
+        }
+
+        is ActionBlock.SendIntent -> {
+            val intent = Intent(block.action)
+            if (block.packageName.isNotBlank()) intent.setPackage(block.packageName)
+            val uriStr = ExpressionResolver.resolve(block.dataUriExpr, ctx)
+            if (uriStr.isNotBlank()) intent.data = Uri.parse(uriStr)
+            block.extras.forEach { (k, v) -> intent.putExtra(k, ExpressionResolver.resolve(v, ctx)) }
+            if (block.broadcast) {
+                context.sendBroadcast(intent)
+            } else {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+            }
+            TypedValue.Text(block.action)
+        }
+
+        is ActionBlock.ShowNotification -> {
+            val title = ExpressionResolver.resolve(block.titleExpr, ctx)
+            val body = ExpressionResolver.resolve(block.bodyExpr, ctx)
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val channelId = "relay_workflow_alerts"
+            nm.createNotificationChannel(
+                NotificationChannel(channelId, "Workflow Notifications", NotificationManager.IMPORTANCE_DEFAULT)
+            )
+            val notif = NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setAutoCancel(true)
+                .build()
+            nm.notify((System.currentTimeMillis() % 100000).toInt(), notif)
+            TypedValue.Text(body)
+        }
+
+        is ActionBlock.ShowToast -> {
+            val msg = ExpressionResolver.resolve(block.messageExpr, ctx)
+            mainHandler.post { Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
+            TypedValue.Text(msg)
+        }
+
+        is ActionBlock.ShareOutput -> {
+            val text = ExpressionResolver.resolve(block.textExpr, ctx)
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            val chooser = Intent.createChooser(send, "Share from Relay").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(chooser)
+            TypedValue.Text(text)
+        }
+
+        // --- Phase 2: Accessibility, Notification Listener, Shizuku ---
+        is ActionBlock.UiTap -> {
+            val svc = RelayAccessibilityService.instance
+                ?: throw IllegalStateException("Enable Relay Accessibility Service in Power -> Permissions")
+            val ok = if (block.matchText.isNotBlank()) {
+                svc.clickByText(ExpressionResolver.resolve(block.matchText, ctx))
+            } else {
+                svc.performTap(block.x, block.y)
+            }
+            TypedValue.Bool(ok)
+        }
+
+        is ActionBlock.UiSwipe -> {
+            val svc = RelayAccessibilityService.instance
+                ?: throw IllegalStateException("Enable Relay Accessibility Service in Power -> Permissions")
+            TypedValue.Bool(svc.performSwipe(block.startX, block.startY, block.endX, block.endY, block.durationMs))
+        }
+
+        is ActionBlock.UiReadText -> {
+            val svc = RelayAccessibilityService.instance
+                ?: throw IllegalStateException("Enable Relay Accessibility Service in Power -> Permissions")
+            TypedValue.Text(svc.readVisibleScreenText())
+        }
+
+        is ActionBlock.UiGlobalAction -> {
+            val svc = RelayAccessibilityService.instance
+                ?: throw IllegalStateException("Enable Relay Accessibility Service in Power -> Permissions")
+            TypedValue.Bool(svc.performNamedGlobalAction(block.action))
+        }
+
+        is ActionBlock.NotificationAction -> {
+            val listener = RelayNotificationListener.instance
+                ?: throw IllegalStateException("Enable Relay Notification Access in Power -> Permissions")
+            val reply = ExpressionResolver.resolve(block.replyTextExpr, ctx)
+            val count = if (reply.isNotBlank()) {
+                listener.replyToMatching(block.packageFilter, reply)
+            } else {
+                listener.dismissMatching(block.packageFilter)
+            }
+            TypedValue.Number(count.toDouble())
+        }
+
+        is ActionBlock.ShizukuShell -> {
+            val cmd = ExpressionResolver.resolve(block.commandExpr, ctx)
+            TypedValue.Text(ShizukuBackend.runShell(cmd))
+        }
+
+        is ActionBlock.ShizukuToggleRadio -> {
+            TypedValue.Text(ShizukuBackend.toggleRadio(block.target, block.enable))
+        }
+
+        // --- Phase 3: Tasker Plugin, Rhino JS, Overlay Scene, Root ---
+        is ActionBlock.TaskerPlugin -> {
+            val resolvedExtras = block.extras.mapValues { ExpressionResolver.resolve(it.value, ctx) }
+            TaskerPluginHost.fireSetting(context, block.pluginPackage, block.pluginClass, resolvedExtras)
+            TypedValue.Text("Fired ${block.blurb}")
+        }
+
+        is ActionBlock.RunJavaScript -> {
+            val out = JavaScriptBackend.evaluate(block.script, ctx)
+            TypedValue.Text(out)
+        }
+
+        is ActionBlock.ShowOverlayScene -> {
+            val title = ExpressionResolver.resolve(block.titleExpr, ctx)
+            val body = ExpressionResolver.resolve(block.bodyExpr, ctx)
+            OverlaySceneService.show(context, title, body, block.buttonLabel, block.buttonWorkflowId)
+            TypedValue.Text(title)
+        }
+
+        is ActionBlock.RootShell -> {
+            val cmd = ExpressionResolver.resolve(block.commandExpr, ctx)
+            TypedValue.Text(RootBackend.runSu(cmd))
+        }
+
+        is ActionBlock.IfBranch, is ActionBlock.RepeatCount, is ActionBlock.WaitDelay, is ActionBlock.StopWorkflow -> TypedValue.Empty
+    }
+}

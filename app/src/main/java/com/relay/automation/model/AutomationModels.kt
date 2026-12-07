@@ -1,0 +1,663 @@
+package com.relay.automation.model
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import java.util.UUID
+
+@Serializable
+enum class WorkflowKind {
+    RULE,       // Pixel Rules style (context-driven)
+    SHORTCUT,   // Apple Shortcuts style (tap / Share Sheet / QS Tile)
+    MACRO       // Tasker / MacroDroid power profile (Enter + Exit + Constraints)
+}
+
+@Serializable
+enum class ConstraintMode { ALL, ANY }
+
+@Serializable
+sealed class TypedValue {
+    @Serializable @SerialName("empty") data object Empty : TypedValue()
+    @Serializable @SerialName("text") data class Text(val value: String) : TypedValue()
+    @Serializable @SerialName("number") data class Number(val value: Double) : TypedValue()
+    @Serializable @SerialName("bool") data class Bool(val value: Boolean) : TypedValue()
+    @Serializable @SerialName("url") data class Url(val value: String) : TypedValue()
+    @Serializable @SerialName("json") data class Json(val raw: String) : TypedValue()
+    @Serializable @SerialName("list") data class ListVal(val items: List<String>) : TypedValue()
+    @Serializable @SerialName("file") data class FileUri(val uri: String, val mimeType: String = "*/*") : TypedValue()
+
+    fun asString(): String = when (this) {
+        Empty -> ""
+        is Text -> value
+        is Number -> if (value % 1.0 == 0.0) value.toLong().toString() else value.toString()
+        is Bool -> value.toString()
+        is Url -> value
+        is Json -> raw
+        is ListVal -> items.joinToString("\n")
+        is FileUri -> uri
+    }
+
+    fun asBoolean(): Boolean = when (this) {
+        Empty -> false
+        is Bool -> value
+        is Number -> value != 0.0
+        is Text -> value.isNotBlank() && !value.equals("false", ignoreCase = true) && value != "0"
+        is ListVal -> items.isNotEmpty()
+        else -> asString().isNotBlank()
+    }
+}
+
+@Serializable
+sealed class TriggerSpec {
+    abstract val id: String
+    abstract val summary: String
+
+    // --- Phase 1: Standard Android APIs ---
+    @Serializable @SerialName("wifi")
+    data class WifiState(
+        override val id: String = UUID.randomUUID().toString(),
+        val ssidFilter: String = "", // empty = any Wi-Fi
+        val onConnect: Boolean = true
+    ) : TriggerSpec() {
+        override val summary get() = "Wi-Fi ${if (onConnect) "Connected" else "Disconnected"}${if (ssidFilter.isNotBlank()) " ($ssidFilter)" else ""}"
+    }
+
+    @Serializable @SerialName("bluetooth")
+    data class BluetoothDevice(
+        override val id: String = UUID.randomUUID().toString(),
+        val deviceNameFilter: String = "",
+        val onConnect: Boolean = true
+    ) : TriggerSpec() {
+        override val summary get() = "Bluetooth ${if (onConnect) "Connected" else "Disconnected"}${if (deviceNameFilter.isNotBlank()) " ($deviceNameFilter)" else ""}"
+    }
+
+    @Serializable @SerialName("charging")
+    data class ChargingState(
+        override val id: String = UUID.randomUUID().toString(),
+        val pluggedIn: Boolean = true
+    ) : TriggerSpec() {
+        override val summary get() = if (pluggedIn) "Charger Connected" else "Charger Unplugged"
+    }
+
+    @Serializable @SerialName("battery")
+    data class BatteryLevel(
+        override val id: String = UUID.randomUUID().toString(),
+        val thresholdPercent: Int = 20,
+        val below: Boolean = true
+    ) : TriggerSpec() {
+        override val summary get() = "Battery ${if (below) "≤" else "≥"} $thresholdPercent%"
+    }
+
+    @Serializable @SerialName("time")
+    data class TimeSchedule(
+        override val id: String = UUID.randomUUID().toString(),
+        val hour: Int = 22,
+        val minute: Int = 0,
+        val daysOfWeek: List<Int> = listOf(1, 2, 3, 4, 5, 6, 7)
+    ) : TriggerSpec() {
+        override val summary get() = "Daily at %02d:%02d".format(hour, minute)
+    }
+
+    @Serializable @SerialName("geofence")
+    data class Geofence(
+        override val id: String = UUID.randomUUID().toString(),
+        val label: String = "Home",
+        val latitude: Double = 28.4089,
+        val longitude: Double = 77.3178,
+        val radiusMeters: Float = 150f,
+        val onEnter: Boolean = true
+    ) : TriggerSpec() {
+        override val summary get() = "${if (onEnter) "Enter" else "Exit"} $label (${radiusMeters.toInt()}m)"
+    }
+
+    @Serializable @SerialName("boot")
+    data class BootCompleted(override val id: String = UUID.randomUUID().toString()) : TriggerSpec() {
+        override val summary get() = "Device Boot Completed"
+    }
+
+    @Serializable @SerialName("share_sheet")
+    data class ShareSheet(
+        override val id: String = UUID.randomUUID().toString(),
+        val mimeFilter: String = "*/*"
+    ) : TriggerSpec() {
+        override val summary get() = "Share Sheet ($mimeFilter)"
+    }
+
+    @Serializable @SerialName("manual")
+    data class Manual(override val id: String = UUID.randomUUID().toString()) : TriggerSpec() {
+        override val summary get() = "Manual / Widget / QS Tile"
+    }
+
+    @Serializable @SerialName("quick_tile")
+    data class QuickTile(
+        override val id: String = UUID.randomUUID().toString(),
+        val tileSlot: Int = 1
+    ) : TriggerSpec() {
+        override val summary get() = "Quick Settings Tile #$tileSlot"
+    }
+
+    @Serializable @SerialName("deep_link")
+    data class DeepLink(
+        override val id: String = UUID.randomUUID().toString(),
+        val slug: String = "run"
+    ) : TriggerSpec() {
+        override val summary get() = "Deep Link (relay://run?id=$slug)"
+    }
+
+    // --- Phase 2: Accessibility & Notification Listener ---
+    @Serializable @SerialName("app_launched")
+    data class AppLaunched(
+        override val id: String = UUID.randomUUID().toString(),
+        val packageName: String = ""
+    ) : TriggerSpec() {
+        override val summary get() = "App Opened (${packageName.ifBlank { "Any" }})"
+    }
+
+    @Serializable @SerialName("notification_received")
+    data class NotificationReceived(
+        override val id: String = UUID.randomUUID().toString(),
+        val packageFilter: String = "",
+        val textContains: String = ""
+    ) : TriggerSpec() {
+        override val summary get() = "Notification${if (packageFilter.isNotBlank()) " from $packageFilter" else ""}${if (textContains.isNotBlank()) " matching '$textContains'" else ""}"
+    }
+
+    // --- Phase 3: Broadcast Intent ---
+    @Serializable @SerialName("intent_received")
+    data class IntentReceived(
+        override val id: String = UUID.randomUUID().toString(),
+        val actionName: String = "com.relay.automation.CUSTOM"
+    ) : TriggerSpec() {
+        override val summary get() = "Intent: $actionName"
+    }
+}
+
+@Serializable
+sealed class ConstraintSpec {
+    abstract val id: String
+    abstract val summary: String
+
+    @Serializable @SerialName("time_window")
+    data class TimeWindow(
+        override val id: String = UUID.randomUUID().toString(),
+        val startHour: Int = 22,
+        val endHour: Int = 7
+    ) : ConstraintSpec() {
+        override val summary get() = "Time between %02d:00 and %02d:00".format(startHour, endHour)
+    }
+
+    @Serializable @SerialName("battery_range")
+    data class BatteryRange(
+        override val id: String = UUID.randomUUID().toString(),
+        val minPercent: Int = 0,
+        val maxPercent: Int = 100
+    ) : ConstraintSpec() {
+        override val summary get() = "Battery $minPercent%–$maxPercent%"
+    }
+
+    @Serializable @SerialName("charging_req")
+    data class ChargingRequired(
+        override val id: String = UUID.randomUUID().toString(),
+        val mustBeCharging: Boolean = true
+    ) : ConstraintSpec() {
+        override val summary get() = if (mustBeCharging) "Device is Charging" else "Device is On Battery"
+    }
+
+    @Serializable @SerialName("wifi_req")
+    data class WifiConnected(
+        override val id: String = UUID.randomUUID().toString(),
+        val mustBeConnected: Boolean = true
+    ) : ConstraintSpec() {
+        override val summary get() = if (mustBeConnected) "Wi-Fi Connected" else "Wi-Fi Disconnected"
+    }
+
+    @Serializable @SerialName("screen_state")
+    data class ScreenState(
+        override val id: String = UUID.randomUUID().toString(),
+        val screenOn: Boolean = true
+    ) : ConstraintSpec() {
+        override val summary get() = if (screenOn) "Screen is On" else "Screen is Off"
+    }
+
+    @Serializable @SerialName("var_check")
+    data class VariableCheck(
+        override val id: String = UUID.randomUUID().toString(),
+        val leftExpr: String = "%mode",
+        val operator: String = "equals", // equals, not_equals, contains, regex, gt, lt
+        val rightExpr: String = "work"
+    ) : ConstraintSpec() {
+        override val summary get() = "$leftExpr $operator $rightExpr"
+    }
+}
+
+@Serializable
+sealed class ActionBlock {
+    abstract val id: String
+    abstract val label: String
+    abstract val phase: Int
+
+    // --- Control Flow & Variables (Phase 1) ---
+    @Serializable @SerialName("set_var")
+    data class SetVariable(
+        override val id: String = UUID.randomUUID().toString(),
+        val name: String = "result",
+        val valueExpr: String = "@prev",
+        val isGlobal: Boolean = false
+    ) : ActionBlock() {
+        override val label get() = "Set ${if (isGlobal) "Global " else ""}%$name = $valueExpr"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("if_block")
+    data class IfBranch(
+        override val id: String = UUID.randomUUID().toString(),
+        val leftExpr: String = "@prev",
+        val operator: String = "contains",
+        val rightExpr: String = "",
+        val thenBlocks: List<ActionBlock> = emptyList(),
+        val elseBlocks: List<ActionBlock> = emptyList()
+    ) : ActionBlock() {
+        override val label get() = "If $leftExpr $operator $rightExpr (${thenBlocks.size} / ${elseBlocks.size})"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("repeat_count")
+    data class RepeatCount(
+        override val id: String = UUID.randomUUID().toString(),
+        val countExpr: String = "3",
+        val body: List<ActionBlock> = emptyList()
+    ) : ActionBlock() {
+        override val label get() = "Repeat $countExpr times (${body.size} blocks)"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("wait")
+    data class WaitDelay(
+        override val id: String = UUID.randomUUID().toString(),
+        val durationMs: Long = 1000L
+    ) : ActionBlock() {
+        override val label get() = "Wait ${durationMs}ms"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("stop")
+    data class StopWorkflow(override val id: String = UUID.randomUUID().toString()) : ActionBlock() {
+        override val label get() = "Stop Workflow"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("choose_menu")
+    data class ChooseMenu(
+        override val id: String = UUID.randomUUID().toString(),
+        val prompt: String = "Choose an option",
+        val options: List<String> = listOf("Option A", "Option B")
+    ) : ActionBlock() {
+        override val label get() = "Choose Menu: $prompt"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("ask_input")
+    data class AskInput(
+        override val id: String = UUID.randomUUID().toString(),
+        val prompt: String = "Enter value",
+        val defaultValue: String = ""
+    ) : ActionBlock() {
+        override val label get() = "Ask Input: $prompt"
+        override val phase get() = 1
+    }
+
+    // --- Device & Pixel Rules Controls (Phase 1) ---
+    @Serializable @SerialName("ringer_mode")
+    data class SetRingerMode(
+        override val id: String = UUID.randomUUID().toString(),
+        val mode: String = "VIBRATE" // NORMAL, VIBRATE, SILENT
+    ) : ActionBlock() {
+        override val label get() = "Set Ringer: $mode"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("dnd")
+    data class SetDnd(
+        override val id: String = UUID.randomUUID().toString(),
+        val mode: String = "PRIORITY" // OFF, PRIORITY, ALARMS, NONE
+    ) : ActionBlock() {
+        override val label get() = "Set Do Not Disturb: $mode"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("volume")
+    data class SetVolume(
+        override val id: String = UUID.randomUUID().toString(),
+        val stream: String = "MEDIA", // MEDIA, RING, ALARM, NOTIFICATION
+        val percent: Int = 50
+    ) : ActionBlock() {
+        override val label get() = "Set $stream Volume to $percent%"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("brightness")
+    data class SetBrightness(
+        override val id: String = UUID.randomUUID().toString(),
+        val percent: Int = 50,
+        val auto: Boolean = false
+    ) : ActionBlock() {
+        override val label get() = if (auto) "Set Auto Brightness" else "Set Brightness to $percent%"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("flashlight")
+    data class ToggleFlashlight(
+        override val id: String = UUID.randomUUID().toString(),
+        val state: String = "TOGGLE" // ON, OFF, TOGGLE
+    ) : ActionBlock() {
+        override val label get() = "Flashlight: $state"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("media_control")
+    data class MediaControl(
+        override val id: String = UUID.randomUUID().toString(),
+        val command: String = "PLAY_PAUSE" // PLAY_PAUSE, NEXT, PREVIOUS
+    ) : ActionBlock() {
+        override val label get() = "Media: $command"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("vibrate")
+    data class Vibrate(
+        override val id: String = UUID.randomUUID().toString(),
+        val durationMs: Long = 200L
+    ) : ActionBlock() {
+        override val label get() = "Vibrate (${durationMs}ms)"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("tts")
+    data class SpeakText(
+        override val id: String = UUID.randomUUID().toString(),
+        val textExpr: String = "@prev"
+    ) : ActionBlock() {
+        override val label get() = "Speak: $textExpr"
+        override val phase get() = 1
+    }
+
+    // --- Shortcuts Data, Web & Text (Phase 1) ---
+    @Serializable @SerialName("http_request")
+    data class HttpRequest(
+        override val id: String = UUID.randomUUID().toString(),
+        val method: String = "GET",
+        val urlExpr: String = "https://httpbin.org/get",
+        val headers: Map<String, String> = emptyMap(),
+        val bodyExpr: String = ""
+    ) : ActionBlock() {
+        override val label get() = "HTTP $method $urlExpr"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("json_extract")
+    data class JsonExtract(
+        override val id: String = UUID.randomUUID().toString(),
+        val inputExpr: String = "@prev",
+        val path: String = "url" // dot-separated path e.g. data.items.0.title
+    ) : ActionBlock() {
+        override val label get() = "JSON Get '$path'"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("text_transform")
+    data class TextTransform(
+        override val id: String = UUID.randomUUID().toString(),
+        val inputExpr: String = "@prev",
+        val operation: String = "TEMPLATE", // TEMPLATE, UPPER, LOWER, TRIM, REPLACE, REGEX_EXTRACT, URL_ENCODE, BASE64_ENCODE, BASE64_DECODE
+        val arg1: String = "",
+        val arg2: String = ""
+    ) : ActionBlock() {
+        override val label get() = "Text $operation"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("math_eval")
+    data class MathEval(
+        override val id: String = UUID.randomUUID().toString(),
+        val expression: String = "@prev * 2"
+    ) : ActionBlock() {
+        override val label get() = "Calculate: $expression"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("clipboard")
+    data class ClipboardAction(
+        override val id: String = UUID.randomUUID().toString(),
+        val write: Boolean = true,
+        val textExpr: String = "@prev"
+    ) : ActionBlock() {
+        override val label get() = if (write) "Copy to Clipboard: $textExpr" else "Get Clipboard"
+        override val phase get() = 1
+    }
+
+    // --- App & System (Phase 1) ---
+    @Serializable @SerialName("launch_app")
+    data class LaunchApp(
+        override val id: String = UUID.randomUUID().toString(),
+        val packageName: String = "com.android.settings"
+    ) : ActionBlock() {
+        override val label get() = "Open App: $packageName"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("open_url")
+    data class OpenUrl(
+        override val id: String = UUID.randomUUID().toString(),
+        val urlExpr: String = "@prev"
+    ) : ActionBlock() {
+        override val label get() = "Open URL: $urlExpr"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("send_intent")
+    data class SendIntent(
+        override val id: String = UUID.randomUUID().toString(),
+        val action: String = "android.intent.action.VIEW",
+        val packageName: String = "",
+        val dataUriExpr: String = "",
+        val broadcast: Boolean = true,
+        val extras: Map<String, String> = emptyMap()
+    ) : ActionBlock() {
+        override val label get() = "Send ${if (broadcast) "Broadcast" else "Activity"} Intent: $action"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("show_notification")
+    data class ShowNotification(
+        override val id: String = UUID.randomUUID().toString(),
+        val titleExpr: String = "Relay",
+        val bodyExpr: String = "@prev"
+    ) : ActionBlock() {
+        override val label get() = "Notify: $titleExpr"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("show_toast")
+    data class ShowToast(
+        override val id: String = UUID.randomUUID().toString(),
+        val messageExpr: String = "@prev"
+    ) : ActionBlock() {
+        override val label get() = "Toast: $messageExpr"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("share_output")
+    data class ShareOutput(
+        override val id: String = UUID.randomUUID().toString(),
+        val textExpr: String = "@prev"
+    ) : ActionBlock() {
+        override val label get() = "Share: $textExpr"
+        override val phase get() = 1
+    }
+
+    // --- Phase 2: Accessibility, Notification Listener & Shizuku ---
+    @Serializable @SerialName("ui_tap")
+    data class UiTap(
+        override val id: String = UUID.randomUUID().toString(),
+        val x: Float = 540f,
+        val y: Float = 1200f,
+        val matchText: String = "" // if non-blank, find node by text and click
+    ) : ActionBlock() {
+        override val label get() = if (matchText.isNotBlank()) "UI Click '$matchText'" else "UI Tap (${x.toInt()}, ${y.toInt()})"
+        override val phase get() = 2
+    }
+
+    @Serializable @SerialName("ui_swipe")
+    data class UiSwipe(
+        override val id: String = UUID.randomUUID().toString(),
+        val startX: Float = 540f,
+        val startY: Float = 1600f,
+        val endX: Float = 540f,
+        val endY: Float = 600f,
+        val durationMs: Long = 300L
+    ) : ActionBlock() {
+        override val label get() = "UI Swipe (${startX.toInt()},${startY.toInt()} → ${endX.toInt()},${endY.toInt()})"
+        override val phase get() = 2
+    }
+
+    @Serializable @SerialName("ui_read_text")
+    data class UiReadText(override val id: String = UUID.randomUUID().toString()) : ActionBlock() {
+        override val label get() = "UI Read Screen Text"
+        override val phase get() = 2
+    }
+
+    @Serializable @SerialName("ui_global_action")
+    data class UiGlobalAction(
+        override val id: String = UUID.randomUUID().toString(),
+        val action: String = "HOME" // BACK, HOME, RECENTS, NOTIFICATIONS, SCREENSHOT, LOCK_SCREEN
+    ) : ActionBlock() {
+        override val label get() = "System Action: $action"
+        override val phase get() = 2
+    }
+
+    @Serializable @SerialName("notif_action")
+    data class NotificationAction(
+        override val id: String = UUID.randomUUID().toString(),
+        val packageFilter: String = "",
+        val dismiss: Boolean = true,
+        val replyTextExpr: String = ""
+    ) : ActionBlock() {
+        override val label get() = if (replyTextExpr.isNotBlank()) "Auto-Reply Notification" else "Dismiss Notifications"
+        override val phase get() = 2
+    }
+
+    @Serializable @SerialName("shizuku_shell")
+    data class ShizukuShell(
+        override val id: String = UUID.randomUUID().toString(),
+        val commandExpr: String = "echo hello from shizuku"
+    ) : ActionBlock() {
+        override val label get() = "Shizuku Shell: $commandExpr"
+        override val phase get() = 2
+    }
+
+    @Serializable @SerialName("shizuku_radio")
+    data class ShizukuToggleRadio(
+        override val id: String = UUID.randomUUID().toString(),
+        val target: String = "MOBILE_DATA", // MOBILE_DATA, AIRPLANE, NFC, LOCATION
+        val enable: Boolean = true
+    ) : ActionBlock() {
+        override val label get() = "Shizuku $target: ${if (enable) "ON" else "OFF"}"
+        override val phase get() = 2
+    }
+
+    // --- Phase 3: Tasker Plugin Bridge, JS Engine, Floating Scene, Root ---
+    @Serializable @SerialName("tasker_plugin")
+    data class TaskerPlugin(
+        override val id: String = UUID.randomUUID().toString(),
+        val pluginPackage: String = "",
+        val pluginClass: String = "",
+        val blurb: String = "Select Tasker/Locale Plugin",
+        val extras: Map<String, String> = emptyMap()
+    ) : ActionBlock() {
+        override val label get() = "Tasker Plugin: $blurb"
+        override val phase get() = 3
+    }
+
+    @Serializable @SerialName("run_js")
+    data class RunJavaScript(
+        override val id: String = UUID.randomUUID().toString(),
+        val script: String = "var out = String(input).toUpperCase(); out;"
+    ) : ActionBlock() {
+        override val label get() = "Run JavaScript"
+        override val phase get() = 3
+    }
+
+    @Serializable @SerialName("overlay_scene")
+    data class ShowOverlayScene(
+        override val id: String = UUID.randomUUID().toString(),
+        val titleExpr: String = "Quick Panel",
+        val bodyExpr: String = "@prev",
+        val buttonLabel: String = "Dismiss",
+        val buttonWorkflowId: String = ""
+    ) : ActionBlock() {
+        override val label get() = "Show Overlay Scene: $titleExpr"
+        override val phase get() = 3
+    }
+
+    @Serializable @SerialName("root_shell")
+    data class RootShell(
+        override val id: String = UUID.randomUUID().toString(),
+        val commandExpr: String = "id"
+    ) : ActionBlock() {
+        override val label get() = "Root Shell (su): $commandExpr"
+        override val phase get() = 3
+    }
+}
+
+@Serializable
+data class Workflow(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val description: String = "",
+    val kind: WorkflowKind = WorkflowKind.SHORTCUT,
+    val enabled: Boolean = true,
+    val accentHex: Long = 0xFF3F51B5,
+    val triggers: List<TriggerSpec> = listOf(TriggerSpec.Manual()),
+    val constraintMode: ConstraintMode = ConstraintMode.ALL,
+    val constraints: List<ConstraintSpec> = emptyList(),
+    val actions: List<ActionBlock> = emptyList(),
+    val exitActions: List<ActionBlock> = emptyList(),
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class VariableEntry(
+    val key: String,
+    val value: String,
+    val isSecret: Boolean = false,
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class BlockTrace(
+    val blockId: String,
+    val blockLabel: String,
+    val success: Boolean,
+    val outputPreview: String,
+    val durationMs: Long,
+    val error: String? = null
+)
+
+@Serializable
+data class ExecutionLog(
+    val id: String = UUID.randomUUID().toString(),
+    val workflowId: String,
+    val workflowName: String,
+    val triggerSource: String,
+    val timestampMs: Long = System.currentTimeMillis(),
+    val success: Boolean,
+    val summary: String,
+    val traces: List<BlockTrace> = emptyList()
+)
+
+@Serializable
+data class RelayBackupBundle(
+    val schemaVersion: Int = 1,
+    val exportedAtMs: Long = System.currentTimeMillis(),
+    val workflows: List<Workflow>,
+    val variables: List<VariableEntry> = emptyList()
+)

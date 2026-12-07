@@ -1,0 +1,200 @@
+package com.relay.automation.service
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.bluetooth.BluetoothDevice
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.wifi.WifiManager
+import android.os.BatteryManager
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import com.relay.automation.RelayApplication
+import com.relay.automation.model.TriggerSpec
+import com.relay.automation.model.TypedValue
+import com.relay.automation.ui.MainActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+class RelayForegroundService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var lastTriggerMap = mutableMapOf<String, Long>()
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    private val systemReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                Intent.ACTION_POWER_CONNECTED -> dispatchCharging(true)
+                Intent.ACTION_POWER_DISCONNECTED -> dispatchCharging(false)
+                Intent.ACTION_BATTERY_CHANGED -> {
+                    val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                    val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+                    if (level >= 0 && scale > 0) dispatchBattery((level * 100) / scale)
+                }
+                BluetoothDevice.ACTION_ACL_CONNECTED -> {
+                    @Suppress("DEPRECATION")
+                    val dev = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
+                    dispatchBluetooth(dev?.name.orEmpty(), true)
+                }
+                BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
+                    @Suppress("DEPRECATION")
+                    val dev = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
+                    dispatchBluetooth(dev?.name.orEmpty(), false)
+                }
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        startAsForeground()
+        registerReceivers()
+        registerWifiCallback()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        super.onDestroy()
+        runCatching { unregisterReceiver(systemReceiver) }
+        networkCallback?.let { cb ->
+            runCatching {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                cm.unregisterNetworkCallback(cb)
+            }
+        }
+        scope.cancel()
+    }
+
+    private fun startAsForeground() {
+        val channelId = "relay_engine_service"
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.createNotificationChannel(
+            NotificationChannel(channelId, "Relay Automation Engine", NotificationManager.IMPORTANCE_MIN)
+        )
+        val openPi = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val notif = NotificationCompat.Builder(this, channelId)
+            .setSmallIcon(android.R.drawable.ic_menu_manage)
+            .setContentTitle("Relay Automation Engine")
+            .setContentText("Monitoring local triggers")
+            .setOngoing(true)
+            .setContentIntent(openPi)
+            .build()
+        startForeground(1001, notif)
+    }
+
+    private fun registerReceivers() {
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+            addAction(Intent.ACTION_BATTERY_CHANGED)
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+            addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+        }
+        registerReceiver(systemReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+    }
+
+    private fun registerWifiCallback() {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val req = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .build()
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = dispatchWifi(true)
+            override fun onLost(network: Network) = dispatchWifi(false)
+        }
+        networkCallback = cb
+        cm.registerNetworkCallback(req, cb)
+    }
+
+    private fun debounce(key: String, windowMs: Long = 3500L): Boolean {
+        val now = System.currentTimeMillis()
+        val prev = lastTriggerMap[key] ?: 0L
+        if (now - prev < windowMs) return false
+        lastTriggerMap[key] = now
+        return true
+    }
+
+    private fun dispatchWifi(connected: Boolean) {
+        if (!debounce("wifi_$connected")) return
+        val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        @Suppress("DEPRECATION")
+        val ssid = wm?.connectionInfo?.ssid?.trim('"').orEmpty()
+        val app = RelayApplication.instance
+        app.repository.workflows.value.filter { it.enabled }.forEach { wf ->
+            wf.triggers.filterIsInstance<TriggerSpec.WifiState>().forEach { trig ->
+                val matchesSsid = trig.ssidFilter.isBlank() || trig.ssidFilter.equals(ssid, ignoreCase = true)
+                if (matchesSsid && trig.onConnect == connected) {
+                    scope.launch { app.runner.run(wf, "Wi-Fi ${if (connected) "Connected" else "Disconnected"} ($ssid)", TypedValue.Text(ssid)) }
+                } else if (matchesSsid && trig.onConnect && !connected && wf.exitActions.isNotEmpty()) {
+                    scope.launch { app.runner.run(wf, "Wi-Fi Exit ($ssid)", TypedValue.Text(ssid), isExitRun = true) }
+                }
+            }
+        }
+    }
+
+    private fun dispatchCharging(pluggedIn: Boolean) {
+        if (!debounce("charging_$pluggedIn")) return
+        val app = RelayApplication.instance
+        app.repository.workflows.value.filter { it.enabled }.forEach { wf ->
+            wf.triggers.filterIsInstance<TriggerSpec.ChargingState>().forEach { trig ->
+                if (trig.pluggedIn == pluggedIn) {
+                    scope.launch { app.runner.run(wf, if (pluggedIn) "Charger Connected" else "Charger Unplugged") }
+                } else if (trig.pluggedIn && !pluggedIn && wf.exitActions.isNotEmpty()) {
+                    scope.launch { app.runner.run(wf, "Charger Exit", isExitRun = true) }
+                }
+            }
+        }
+    }
+
+    private fun dispatchBattery(percent: Int) {
+        val app = RelayApplication.instance
+        app.repository.workflows.value.filter { it.enabled }.forEach { wf ->
+            wf.triggers.filterIsInstance<TriggerSpec.BatteryLevel>().forEach { trig ->
+                val hit = if (trig.below) percent <= trig.thresholdPercent else percent >= trig.thresholdPercent
+                if (hit && debounce("bat_${wf.id}_${trig.id}", 300_000L)) {
+                    scope.launch { app.runner.run(wf, "Battery $percent%", TypedValue.Number(percent.toDouble())) }
+                }
+            }
+        }
+    }
+
+    private fun dispatchBluetooth(name: String, connected: Boolean) {
+        if (!debounce("bt_${name}_$connected")) return
+        val app = RelayApplication.instance
+        app.repository.workflows.value.filter { it.enabled }.forEach { wf ->
+            wf.triggers.filterIsInstance<TriggerSpec.BluetoothDevice>().forEach { trig ->
+                val match = trig.deviceNameFilter.isBlank() || name.contains(trig.deviceNameFilter, ignoreCase = true)
+                if (match && trig.onConnect == connected) {
+                    scope.launch { app.runner.run(wf, "Bluetooth ${if (connected) "Connected" else "Disconnected"} ($name)", TypedValue.Text(name)) }
+                } else if (match && trig.onConnect && !connected && wf.exitActions.isNotEmpty()) {
+                    scope.launch { app.runner.run(wf, "Bluetooth Exit ($name)", TypedValue.Text(name), isExitRun = true) }
+                }
+            }
+        }
+    }
+
+    companion object {
+        fun startIfEnabled(context: Context) {
+            runCatching {
+                context.startForegroundService(Intent(context, RelayForegroundService::class.java))
+            }
+        }
+    }
+}

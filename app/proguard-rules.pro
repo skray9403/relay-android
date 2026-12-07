@@ -1,0 +1,4 @@
+-keepattributes *Annotation*, InnerClasses
+-keep class com.relay.automation.model.** { *; }
+-dontwarn org.mozilla.javascript.**
+-dontwarn rikka.shizuku.**
