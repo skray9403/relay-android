@@ -1,0 +1,96 @@
+package com.relay.automation.data
+
+import com.relay.automation.model.*
+
+object StarterGallery {
+    fun templates(): List<Workflow> = listOf(
+        Workflow(
+            id = "tpl_ocr_quicklook",
+            name = "Share Image -> OCR -> Quick Look",
+            description = "Share any screenshot or photo to extract text with on-device ML Kit OCR, copy it, and preview in Quick Look.",
+            kind = WorkflowKind.SHORTCUT,
+            enabled = true,
+            accentHex = 0xFF00838F,
+            triggers = listOf(TriggerSpec.ShareSheet(mimeFilter = "image/*"), TriggerSpec.Manual()),
+            actions = listOf(
+                ActionBlock.OcrExtractText(imageUriExpr = "@prev"),
+                ActionBlock.ClipboardAction(write = true, textExpr = "@prev"),
+                ActionBlock.QuickLook(titleExpr = "Extracted OCR Text", contentExpr = "@prev")
+            )
+        ),
+        Workflow(
+            id = "tpl_morning_brief",
+            name = "Morning Brief (Calendar + Battery + GPS)",
+            description = "Pulls today's date, battery %, current address, and today's Calendar events into one Quick Look briefing.",
+            kind = WorkflowKind.SHORTCUT,
+            enabled = true,
+            accentHex = 0xFFEF6C00,
+            triggers = listOf(TriggerSpec.Manual(), TriggerSpec.QuickTile(tileSlot = 2)),
+            actions = listOf(
+                ActionBlock.DateMath(operation = "NOW", formatPattern = "EEE, MMM d HH:mm"),
+                ActionBlock.SetVariable(name = "now_str", valueExpr = "@prev"),
+                ActionBlock.GetDeviceDetails(metric = "BATTERY"),
+                ActionBlock.SetVariable(name = "bat", valueExpr = "@prev"),
+                ActionBlock.CalendarAction(operation = "FIND_TODAY"),
+                ActionBlock.QuickLook(
+                    titleExpr = "Morning Brief",
+                    contentExpr = "Time: %now_str\nBattery: %bat%\n\nToday's Events:\n@prev"
+                )
+            )
+        ),
+        Workflow(
+            id = "tpl_text_to_pdf",
+            name = "Quick Note -> Make PDF",
+            description = "Prompts for text (or uses clipboard), renders a clean multi-page PDF, and notifies with the file URI.",
+            kind = WorkflowKind.SHORTCUT,
+            enabled = true,
+            accentHex = 0xFFAD1457,
+            triggers = listOf(TriggerSpec.Manual()),
+            actions = listOf(
+                ActionBlock.AskInput(prompt = "Enter text for your PDF", defaultValue = "%clipboard"),
+                ActionBlock.MakePdf(titleExpr = "Relay Note", contentExpr = "@prev", isImageUri = false),
+                ActionBlock.ShowNotification(titleExpr = "PDF Created", bodyExpr = "Saved: @prev")
+            )
+        ),
+        Workflow(
+            id = "tpl_termux_sysinfo",
+            name = "Termux System Check -> Quick Look",
+            description = "Runs a Termux shell command, captures stdout/stderr/exit code, and previews the output in Quick Look.",
+            kind = WorkflowKind.SHORTCUT,
+            enabled = true,
+            accentHex = 0xFF2E7D32,
+            triggers = listOf(TriggerSpec.Manual(), TriggerSpec.QuickTile(tileSlot = 3)),
+            actions = listOf(
+                ActionBlock.TermuxCommand(
+                    executablePath = "/data/data/com.termux/files/usr/bin/sh",
+                    argumentsExpr = "-c \"uname -a && uptime && df -h /data | tail -n 1\"",
+                    workingDir = "/data/data/com.termux/files/home",
+                    background = true,
+                    waitForResult = true
+                ),
+                ActionBlock.QuickLook(
+                    titleExpr = "Termux Output (exit %termux_exit_code)",
+                    contentExpr = "@prev"
+                )
+            )
+        ),
+        Workflow(
+            id = "tpl_list_dedupe_sort",
+            name = "Clipboard List: Dedupe & Sort",
+            description = "Splits clipboard lines, removes duplicates, sorts A-Z, copies back, and previews in Quick Look.",
+            kind = WorkflowKind.SHORTCUT,
+            enabled = true,
+            accentHex = 0xFF4527A0,
+            triggers = listOf(TriggerSpec.Manual()),
+            actions = listOf(
+                ActionBlock.ClipboardAction(write = false),
+                ActionBlock.ListOperation(inputExpr = "@prev", operation = "SPLIT", arg = "\n"),
+                ActionBlock.ListOperation(inputExpr = "@prev", operation = "UNIQUE", arg = "\n"),
+                ActionBlock.ListOperation(inputExpr = "@prev", operation = "SORT_ASC", arg = "\n"),
+                ActionBlock.ListOperation(inputExpr = "@prev", operation = "JOIN", arg = "\n"),
+                ActionBlock.ClipboardAction(write = true, textExpr = "@prev"),
+                ActionBlock.QuickLook(titleExpr = "Sorted Unique List", contentExpr = "@prev")
+            )
+        )
+    )
+}

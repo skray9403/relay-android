@@ -33,7 +33,7 @@ import com.relay.automation.model.ActionBlock
 import com.relay.automation.model.ConstraintSpec
 import com.relay.automation.model.TriggerSpec
 
-private val magicTokens = listOf("@prev", "%repeat_item", "%repeat_index", "%battery", "%time", "%wifi_ssid", "%share_input", "%clipboard", "%lat", "%lon", "%address")
+private val magicTokens = listOf("@prev", "%repeat_item", "%repeat_index", "%termux_stdout", "%termux_exit_code", "%battery", "%time", "%wifi_ssid", "%share_input", "%clipboard", "%lat", "%lon", "%address")
 
 fun actionCatalog(): List<Pair<String, ActionBlock>> = listOf(
     "P1: If / Else Branch" to ActionBlock.IfBranch(),
@@ -72,7 +72,9 @@ fun actionCatalog(): List<Pair<String, ActionBlock>> = listOf(
     "P3: Fire Tasker/Locale Plugin" to ActionBlock.TaskerPlugin(),
     "P3: Root Shell (su -c)" to ActionBlock.RootShell(),
     "P4: AI Prompt (Gemini / OpenAI / Ollama)" to ActionBlock.AiPrompt(),
-    "P4: Termux Run Command" to ActionBlock.TermuxCommand(),
+    "P4: Termux Run Command (2-Way)" to ActionBlock.TermuxCommand(),
+    "P3: Run Tasker Task" to ActionBlock.RunTaskerTask(),
+    "P3: Trigger MacroDroid (Webhook / Intent)" to ActionBlock.MacroDroidTrigger(),
     "P4: Desktop Bridge (Fedora Link / Tailscale)" to ActionBlock.DesktopBridge(),
     "Shortcuts: Repeat with Each (List/JSON)" to ActionBlock.RepeatEach(),
     "Shortcuts: List Operation (Split/Filter/Sort)" to ActionBlock.ListOperation(),
@@ -925,6 +927,7 @@ fun ActionEditorDialog(
                         MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(argumentsExpr = a.argumentsExpr + tok) }
                         OutlinedTextField(value = a.workingDir, onValueChange = { current = a.copy(workingDir = it) }, label = { Text("Working Directory") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         ToggleRow("Run in Background", a.background) { current = a.copy(background = it) }
+                        ToggleRow("Wait & Capture stdout/stderr (@prev)", a.waitForResult) { current = a.copy(waitForResult = it) }
                     }
                     is ActionBlock.DesktopBridge -> {
                         OutlinedTextField(value = a.baseUrlExpr, onValueChange = { current = a.copy(baseUrlExpr = it) }, label = { Text("Companion URL (Tailscale / LAN)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -1042,6 +1045,24 @@ fun ActionEditorDialog(
                     }
                     is ActionBlock.GetDeviceDetails -> {
                         OptionChipsRow(listOf("BATTERY", "WIFI_SSID", "MODEL", "ANDROID_VERSION", "STORAGE_FREE_MB", "IP_ADDRESS", "SCREEN_BRIGHTNESS"), a.metric) { current = a.copy(metric = it) }
+                    }
+                    is ActionBlock.RunTaskerTask -> {
+                        OutlinedTextField(value = a.taskName, onValueChange = { current = a.copy(taskName = it) }, label = { Text("Tasker Task Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = a.par1Expr, onValueChange = { current = a.copy(par1Expr = it) }, label = { Text("%par1 Expression") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(par1Expr = a.par1Expr + tok) }
+                        OutlinedTextField(value = a.par2Expr, onValueChange = { current = a.copy(par2Expr = it) }, label = { Text("%par2 Expression (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    }
+                    is ActionBlock.MacroDroidTrigger -> {
+                        OptionChipsRow(listOf("WEBHOOK", "INTENT"), a.mode) { current = a.copy(mode = it) }
+                        OutlinedTextField(
+                            value = a.targetExpr,
+                            onValueChange = { current = a.copy(targetExpr = it) },
+                            label = { Text(if (a.mode == "WEBHOOK") "MacroDroid Webhook URL" else "Intent Action Name") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(value = a.payloadExpr, onValueChange = { current = a.copy(payloadExpr = it) }, label = { Text("Payload / Input") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(payloadExpr = a.payloadExpr + tok) }
                     }
                     else -> Text(a.label)
                 }

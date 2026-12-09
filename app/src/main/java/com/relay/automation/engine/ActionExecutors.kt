@@ -372,8 +372,13 @@ class ActionExecutors(
         // --- Phase 3: Tasker Plugin, Rhino JS, Overlay Scene, Root ---
         is ActionBlock.TaskerPlugin -> {
             val resolvedExtras = block.extras.mapValues { ExpressionResolver.resolve(it.value, ctx) }
-            TaskerPluginHost.fireSetting(context, block.pluginPackage, block.pluginClass, resolvedExtras)
-            TypedValue.Text("Fired ${block.blurb}")
+            val res = TaskerPluginHost.fireSettingAndAwait(context, block.pluginPackage, block.pluginClass, resolvedExtras)
+            res.returnedVars.forEach { (k, v) -> ctx.localVars[k] = v }
+            val out = res.resultData.ifBlank {
+                if (res.returnedVars.isNotEmpty()) res.returnedVars.entries.joinToString("\n") { "${it.key}=${it.value}" }
+                else "Fired ${block.blurb}"
+            }
+            TypedValue.Text(out)
         }
 
         is ActionBlock.RunJavaScript -> {
@@ -464,17 +469,19 @@ class ActionExecutors(
             val resolvedArgs = ExpressionResolver.resolve(block.argumentsExpr, ctx)
             val resolvedWorkdir = ExpressionResolver.resolve(block.workingDir, ctx)
             val argArray = parseShellArgs(resolvedArgs)
-            val intent = Intent("com.termux.RUN_COMMAND").apply {
-                setClassName("com.termux", "com.termux.app.RunCommandService")
-                putExtra("com.termux.RUN_COMMAND_PATH", block.executablePath)
-                if (argArray.isNotEmpty()) putExtra("com.termux.RUN_COMMAND_ARGUMENTS", argArray)
-                if (resolvedWorkdir.isNotBlank()) putExtra("com.termux.RUN_COMMAND_WORKDIR", resolvedWorkdir)
-                putExtra("com.termux.RUN_COMMAND_BACKGROUND", block.background)
-            }
-            runCatching { context.startForegroundService(intent) }
-                .recoverCatching { context.startService(intent) }
-                .getOrThrow()
-            TypedValue.Text("Termux dispatched: ${block.executablePath} $resolvedArgs".trim())
+            val res = TermuxBridge.runCommand(
+                context = context,
+                executablePath = block.executablePath,
+                args = argArray,
+                workingDir = resolvedWorkdir,
+                background = block.background,
+                waitForResult = block.waitForResult
+            )
+            ctx.localVars["termux_stdout"] = res.stdout
+            ctx.localVars["termux_stderr"] = res.stderr
+            ctx.localVars["termux_exit_code"] = res.exitCode.toString()
+            val combined = res.stdout.ifBlank { res.stderr.ifBlank { res.errMsg.ifBlank { "Exit ${res.exitCode}" } } }
+            TypedValue.Text(combined.trimEnd())
         }
 
         is ActionBlock.DesktopBridge -> {
@@ -588,6 +595,52 @@ class ActionExecutors(
         is ActionBlock.AlarmTimerAction -> PimDeviceExecutors.executeAlarmTimer(context, block, ctx)
         is ActionBlock.GetLocation -> PimDeviceExecutors.executeGetLocation(context, block, ctx)
         is ActionBlock.GetDeviceDetails -> PimDeviceExecutors.executeGetDeviceDetails(context, block)
+
+        is ActionBlock.RunTaskerTask -> {
+            val taskName = ExpressionResolver.resolve(block.taskName, ctx).trim()
+            if (taskName.isBlank()) throw IllegalArgumentException("Tasker task name is empty")
+            val p1 = ExpressionResolver.resolve(block.par1Expr, ctx)
+            val p2 = ExpressionResolver.resolve(block.par2Expr, ctx)
+            val intent = Intent("net.dinglisch.android.tasker.ACTION_TASK").apply {
+                putExtra("version_number", "1.0")
+                putExtra("task_name", taskName)
+                val varNames = arrayListOf<String>()
+                val varValues = arrayListOf<String>()
+                if (p1.isNotBlank()) { varNames.add("%par1"); varValues.add(p1) }
+                if (p2.isNotBlank()) { varNames.add("%par2"); varValues.add(p2) }
+                if (varNames.isNotEmpty()) {
+                    putStringArrayListExtra("varNames", varNames)
+                    putStringArrayListExtra("varValues", varValues)
+                }
+            }
+            context.sendBroadcast(intent)
+            TypedValue.Text("Dispatched Tasker task: $taskName")
+        }
+
+        is ActionBlock.MacroDroidTrigger -> {
+            val target = ExpressionResolver.resolve(block.targetExpr, ctx).trim()
+            val payload = ExpressionResolver.resolve(block.payloadExpr, ctx)
+            if (block.mode.equals("WEBHOOK", ignoreCase = true)) {
+                val sep = if ("?" in target) "&" else "?"
+                val finalUrl = if (payload.isNotBlank()) {
+                    "$target${sep}payload=${java.net.URLEncoder.encode(payload, "UTF-8")}"
+                } else target
+                val req = Request.Builder().url(finalUrl).get().build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) throw IllegalStateException("MacroDroid webhook HTTP ${resp.code}")
+                    TypedValue.Text(body.ifBlank { "MacroDroid webhook OK (${resp.code})" })
+                }
+            } else {
+                val intent = Intent(target.ifBlank { "com.relay.automation.MACRODROID_TRIGGER" }).apply {
+                    setPackage("com.arlosoft.macrodroid")
+                    putExtra("payload", payload)
+                    putExtra("input", payload)
+                }
+                context.sendBroadcast(intent)
+                TypedValue.Text("Sent MacroDroid intent: $target")
+            }
+        }
 
         is ActionBlock.IfBranch, is ActionBlock.RepeatCount, is ActionBlock.RepeatEach,
         is ActionBlock.RunWorkflow, is ActionBlock.WaitDelay, is ActionBlock.StopWorkflow -> TypedValue.Empty

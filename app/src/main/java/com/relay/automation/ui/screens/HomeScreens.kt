@@ -1,6 +1,15 @@
 package com.relay.automation.ui.screens
 
+import android.Manifest
 import android.app.NotificationManager
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.ContextCompat
+import com.relay.automation.data.CloudSyncConfig
+import com.relay.automation.data.CloudSyncManager
+import com.relay.automation.data.StarterGallery
+import com.relay.automation.model.TriggerSpec
+import kotlinx.coroutines.launch
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -103,12 +112,23 @@ fun RulesScreen(
 fun ShortcutsScreen(
     workflows: List<Workflow>,
     onRun: (Workflow) -> Unit,
-    onEdit: (Workflow) -> Unit
+    onEdit: (Workflow) -> Unit,
+    onInstallTemplate: (Workflow) -> Unit = {}
 ) {
     val context = LocalContext.current
+    var showGallery by remember { mutableStateOf(false) }
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(16.dp))
-        Text("Shortcuts", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Shortcuts", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
+            FilledTonalButton(onClick = { showGallery = true }) {
+                Text("Starter Gallery")
+            }
+        }
         Text(
             "Tap a tile to run with Magic Variables, or tap edit to build action stacks.",
             style = MaterialTheme.typography.bodyMedium,
@@ -171,12 +191,50 @@ fun ShortcutsScreen(
             }
         }
     }
+    if (showGallery) {
+        val templates = remember { StarterGallery.templates() }
+        AlertDialog(
+            onDismissRequest = { showGallery = false },
+            title = { Text("Starter Shortcuts Gallery") },
+            text = {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 380.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(templates, key = { it.id }) { tpl ->
+                        val installed = workflows.any { it.id == tpl.id }
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(tpl.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text(tpl.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                    FilledTonalButton(onClick = {
+                                        onInstallTemplate(tpl)
+                                    }) {
+                                        Text(if (installed) "Re-install" else "Install")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { showGallery = false }) { Text("Close") } }
+        )
+    }
 }
 
 @Composable
 fun PowerScreen(
+    workflows: List<Workflow> = emptyList(),
     variables: List<VariableEntry>,
     logs: List<ExecutionLog>,
+    onBindQuickTile: (Int, String) -> Unit = { _, _ -> },
     onSetVariable: (String, String, Boolean) -> Unit,
     onDeleteVariable: (String) -> Unit,
     onClearLogs: () -> Unit,
@@ -184,12 +242,55 @@ fun PowerScreen(
     onImportJson: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var newVarKey by remember { mutableStateOf("") }
     var newVarVal by remember { mutableStateOf("") }
     var showImportDialog by remember { mutableStateOf(false) }
     var importText by remember { mutableStateOf("") }
     var expandedLogIds by remember { mutableStateOf(setOf<String>()) }
+    var permTick by remember { mutableIntStateOf(0) }
+    var bindingTileSlot by remember { mutableStateOf<Int?>(null) }
+    var syncCfg by remember { mutableStateOf(CloudSyncManager.loadConfig(context)) }
+    var syncBusy by remember { mutableStateOf(false) }
     val localIp = remember { readLocalWifiIp(context) }
+
+    val runtimePermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        permTick++
+    }
+
+    val exportEncryptedLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val enc = CloudSyncManager.encryptToEnvelope(onExportJson(), syncCfg.passphrase)
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(enc.toByteArray(Charsets.UTF_8))
+                }
+            }.onSuccess {
+                Toast.makeText(context, "Exported encrypted .relay.enc", Toast.LENGTH_SHORT).show()
+            }.onFailure { err ->
+                Toast.makeText(context, "Encrypted export failed: ${err.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    val importEncryptedLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val raw = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+                CloudSyncManager.decryptFromEnvelope(raw, syncCfg.passphrase)
+            }.onSuccess { plain ->
+                if (plain.isNotBlank()) onImportJson(plain)
+            }.onFailure { err ->
+                Toast.makeText(context, "Decrypt/import failed: ${err.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
 
     val exportFileLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -230,6 +331,29 @@ fun PowerScreen(
     val hasNotifListener = RelayNotificationListener.instance != null
     val hasShizuku = ShizukuBackend.hasPermission()
     val plugins = remember { TaskerPluginHost.discoverPlugins(context) }
+    val hasCalendar = remember(permTick) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED
+    }
+    val hasContacts = remember(permTick) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+    }
+    val hasLocation = remember(permTick) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    }
+    val hasNotifPerm = remember(permTick) {
+        Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    }
+    val hasTermuxPerm = remember(permTick) {
+        ContextCompat.checkSelfPermission(context, TermuxBridge.PERMISSION_RUN_COMMAND) == PackageManager.PERMISSION_GRANTED
+    }
+    val isInstalled = { pkg: String ->
+        runCatching { context.packageManager.getPackageInfo(pkg, 0); true }.getOrDefault(false)
+    }
+    val hasTermuxApp = remember { isInstalled("com.termux") }
+    val hasMacroDroidApp = remember { isInstalled("com.arlosoft.macrodroid") }
+    val hasTaskerApp = remember { isInstalled("net.dinglisch.android.taskerm") }
 
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
@@ -267,6 +391,171 @@ fun PowerScreen(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
+                }
+            }
+        }
+
+        item {
+            Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Runtime Permissions & Bridges", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    PermissionRow("Calendar (Read & Create)", hasCalendar) {
+                        runtimePermLauncher.launch(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR))
+                    }
+                    PermissionRow("Contacts (Search)", hasContacts) {
+                        runtimePermLauncher.launch(arrayOf(Manifest.permission.READ_CONTACTS))
+                    }
+                    PermissionRow("Location (GPS & Address)", hasLocation) {
+                        runtimePermLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                    }
+                    PermissionRow("Notifications", hasNotifPerm) {
+                        if (Build.VERSION.SDK_INT >= 33) {
+                            runtimePermLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+                        }
+                    }
+                    PermissionRow("Termux RUN_COMMAND", hasTermuxPerm) {
+                        runtimePermLauncher.launch(arrayOf(TermuxBridge.PERMISSION_RUN_COMMAND))
+                    }
+                    HorizontalDivider()
+                    Text(
+                        "Installed Bridges: Termux=${if (hasTermuxApp) "Ready" else "Missing"} • MacroDroid=${if (hasMacroDroidApp) "Ready" else "Missing"} • Tasker=${if (hasTaskerApp) "Ready" else "Not installed"} • Shizuku=${if (hasShizuku) "Ready" else "Off"}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        item {
+            Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Quick Settings Tiles", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    listOf(1, 2, 3).forEach { slot ->
+                        val bound = workflows.firstOrNull { wf ->
+                            wf.triggers.any { it is TriggerSpec.QuickTile && it.tileSlot == slot }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("QS Tile #$slot", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Text(bound?.name ?: "Unbound", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            FilledTonalButton(onClick = { bindingTileSlot = slot }) { Text("Bind") }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Encrypted Cloud Sync (AES-256-GCM)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("GITHUB", "WEBDAV").forEach { prov ->
+                            FilterChip(
+                                selected = syncCfg.provider == prov,
+                                onClick = { syncCfg = syncCfg.copy(provider = prov) },
+                                label = { Text(prov) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = syncCfg.target,
+                        onValueChange = { syncCfg = syncCfg.copy(target = it) },
+                        label = { Text(if (syncCfg.provider == "GITHUB") "GitHub Repo (owner/repo)" else "WebDAV File URL") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (syncCfg.provider == "GITHUB") {
+                        OutlinedTextField(
+                            value = syncCfg.filePath,
+                            onValueChange = { syncCfg = syncCfg.copy(filePath = it) },
+                            label = { Text("Backup File Path in Repo") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    OutlinedTextField(
+                        value = syncCfg.token,
+                        onValueChange = { syncCfg = syncCfg.copy(token = it) },
+                        label = { Text(if (syncCfg.provider == "GITHUB") "GitHub PAT" else "Auth Header / Token (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = syncCfg.passphrase,
+                        onValueChange = { syncCfg = syncCfg.copy(passphrase = it) },
+                        label = { Text("Encryption Passphrase (min 4 chars)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Auto-Sync on Workflow Save", style = MaterialTheme.typography.bodyMedium)
+                        Switch(checked = syncCfg.autoSync, onCheckedChange = {
+                            syncCfg = syncCfg.copy(autoSync = it)
+                            CloudSyncManager.saveConfig(context, syncCfg)
+                        })
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(
+                            enabled = !syncBusy,
+                            onClick = {
+                                CloudSyncManager.saveConfig(context, syncCfg)
+                                syncBusy = true
+                                scope.launch {
+                                    val res = CloudSyncManager.pushEncryptedBackup(context, onExportJson())
+                                    syncBusy = false
+                                    Toast.makeText(
+                                        context,
+                                        res.fold(onSuccess = { it }, onFailure = { "Sync failed: ${it.message}" }),
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text(if (syncBusy) "Syncing..." else "Push Encrypted") }
+                        OutlinedButton(
+                            enabled = !syncBusy,
+                            onClick = {
+                                CloudSyncManager.saveConfig(context, syncCfg)
+                                syncBusy = true
+                                scope.launch {
+                                    val res = CloudSyncManager.pullEncryptedBackup(context)
+                                    syncBusy = false
+                                    res.onSuccess { plain ->
+                                        onImportJson(plain)
+                                    }.onFailure { err ->
+                                        Toast.makeText(context, "Pull failed: ${err.message}", Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Pull & Restore") }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                CloudSyncManager.saveConfig(context, syncCfg)
+                                exportEncryptedLauncher.launch("relay-backup.relay.enc")
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Save .relay.enc (Drive)") }
+                        OutlinedButton(
+                            onClick = {
+                                CloudSyncManager.saveConfig(context, syncCfg)
+                                importEncryptedLauncher.launch(arrayOf("*/*"))
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Load .relay.enc") }
+                    }
                 }
             }
         }
@@ -396,6 +685,31 @@ fun PowerScreen(
                 }) { Text("Import") }
             },
             dismissButton = { TextButton(onClick = { showImportDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    bindingTileSlot?.let { slot ->
+        AlertDialog(
+            onDismissRequest = { bindingTileSlot = null },
+            title = { Text("Bind Quick Settings Tile #$slot") },
+            text = {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(workflows, key = { it.id }) { wf ->
+                        FilledTonalButton(
+                            onClick = {
+                                onBindQuickTile(slot, wf.id)
+                                bindingTileSlot = null
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(wf.name) }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { bindingTileSlot = null }) { Text("Close") } }
         )
     }
 }

@@ -28,9 +28,13 @@
     <!-- Phase 3 & 4: Floating Overlay Scenes & Termux Command Bridge -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
+    <uses-permission android:name="net.dinglisch.android.taskerm.PERMISSION_RUN_TASKS" />
 
     <queries>
         <package android:name="com.termux" />
+        <package android:name="com.arlosoft.macrodroid" />
+        <package android:name="net.dinglisch.android.taskerm" />
+        <package android:name="moe.shizuku.privileged.api" />
         <intent>
             <action android:name="com.twofortyfouram.locale.intent.action.EDIT_SETTING" />
         </intent>
@@ -224,6 +228,38 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/relay_widget_info" />
+        </receiver>
+        <!-- v1.4.0: Termux Two-Way Result Callback -->
+        <receiver
+            android:name=".backend.TermuxResultReceiver"
+            android:exported="true" />
+
+        <!-- v1.4.0: External Trigger (Termux CLI / MacroDroid / Tasker Send Intent) -->
+        <receiver
+            android:name=".backend.RelayExternalTriggerReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.relay.automation.RUN_WORKFLOW" />
+            </intent-filter>
+        </receiver>
+
+        <!-- v1.4.0: Relay as a Native Tasker / MacroDroid Locale Action Plugin -->
+        <activity
+            android:name=".backend.RelayPluginEditActivity"
+            android:exported="true"
+            android:icon="@android:drawable/ic_media_play"
+            android:label="Relay: Run Workflow">
+            <intent-filter>
+                <action android:name="com.twofortyfouram.locale.intent.action.EDIT_SETTING" />
+            </intent-filter>
+        </activity>
+
+        <receiver
+            android:name=".backend.RelayPluginFireReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.twofortyfouram.locale.intent.action.FIRE_SETTING" />
+            </intent-filter>
         </receiver>
     </application>
 </manifest>

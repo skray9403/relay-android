@@ -656,7 +656,8 @@ sealed class ActionBlock {
         val executablePath: String = "/data/data/com.termux/files/usr/bin/bash",
         val argumentsExpr: String = "-lc \"echo hello from relay\"",
         val workingDir: String = "/data/data/com.termux/files/home",
-        val background: Boolean = true
+        val background: Boolean = true,
+        val waitForResult: Boolean = true
     ) : ActionBlock() {
         override val label get() = "Termux: ${argumentsExpr.take(36)}"
         override val phase get() = 4
@@ -837,6 +838,29 @@ sealed class ActionBlock {
     ) : ActionBlock() {
         override val label get() = "Device Detail: $metric"
         override val phase get() = 1
+    }
+
+    // --- v1.4.0: Tasker & MacroDroid Two-Way Bridges ---
+    @Serializable @SerialName("run_tasker_task")
+    data class RunTaskerTask(
+        override val id: String = UUID.randomUUID().toString(),
+        val taskName: String = "My Tasker Task",
+        val par1Expr: String = "@prev",
+        val par2Expr: String = ""
+    ) : ActionBlock() {
+        override val label get() = "Tasker Task: $taskName"
+        override val phase get() = 3
+    }
+
+    @Serializable @SerialName("macrodroid_trigger")
+    data class MacroDroidTrigger(
+        override val id: String = UUID.randomUUID().toString(),
+        val mode: String = "WEBHOOK", // WEBHOOK or INTENT
+        val targetExpr: String = "https://trigger.macrodroid.com/<device_id>/<identifier>",
+        val payloadExpr: String = "@prev"
+    ) : ActionBlock() {
+        override val label get() = "MacroDroid ($mode): ${targetExpr.take(30)}"
+        override val phase get() = 3
     }
 }
 

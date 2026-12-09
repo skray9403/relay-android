@@ -146,11 +146,20 @@ fun RelayApp() {
                     RelayTab.SHORTCUTS -> ShortcutsScreen(
                         workflows = workflows,
                         onRun = runWorkflow,
-                        onEdit = { editingWorkflow = it }
+                        onEdit = { editingWorkflow = it },
+                        onInstallTemplate = { tpl ->
+                            app.repository.upsertWorkflow(tpl)
+                            scope.launch { snackbarHost.showSnackbar("Installed template: ${tpl.name}") }
+                        }
                     )
                     RelayTab.POWER -> PowerScreen(
+                        workflows = workflows,
                         variables = variables,
                         logs = logs,
+                        onBindQuickTile = { slot, wfId ->
+                            app.repository.bindQuickTile(slot, wfId)
+                            scope.launch { snackbarHost.showSnackbar("Bound Quick Settings Tile #$slot") }
+                        },
                         onSetVariable = { k, v, sec -> app.repository.setVariable(k, v, sec) },
                         onDeleteVariable = { app.repository.deleteVariable(it) },
                         onClearLogs = { app.repository.clearLogs() },

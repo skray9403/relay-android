@@ -4,6 +4,9 @@ import android.content.ContentValues
 import android.content.Context
 import com.relay.automation.model.*
 import com.relay.automation.service.TriggerScheduler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -96,6 +99,26 @@ class RelayRepository(context: Context) {
         )
         _workflows.value = loadWorkflows()
         TriggerScheduler.syncAll(appContext, _workflows.value)
+        if (CloudSyncManager.loadConfig(appContext).autoSync) {
+            val snapshot = exportBackupJson(false)
+            CoroutineScope(Dispatchers.IO).launch {
+                CloudSyncManager.pushEncryptedBackup(appContext, snapshot)
+            }
+        }
+    }
+
+    fun bindQuickTile(slot: Int, workflowId: String) {
+        val all = _workflows.value
+        all.forEach { wf ->
+            val hadSlot = wf.triggers.any { it is TriggerSpec.QuickTile && it.tileSlot == slot }
+            if (wf.id == workflowId) {
+                if (!hadSlot) {
+                    upsertWorkflow(wf.copy(enabled = true, triggers = wf.triggers + TriggerSpec.QuickTile(tileSlot = slot)))
+                }
+            } else if (hadSlot) {
+                upsertWorkflow(wf.copy(triggers = wf.triggers.filterNot { it is TriggerSpec.QuickTile && it.tileSlot == slot }))
+            }
+        }
     }
 
     fun deleteWorkflow(id: String) {
