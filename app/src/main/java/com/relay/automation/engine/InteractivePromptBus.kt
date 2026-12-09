@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.asStateFlow
 sealed class PromptRequest {
     data class Menu(val title: String, val options: List<String>, val deferred: CompletableDeferred<String?>) : PromptRequest()
     data class TextInput(val title: String, val defaultValue: String, val deferred: CompletableDeferred<String?>) : PromptRequest()
+    data class QuickLook(val title: String, val content: String, val deferred: CompletableDeferred<String?>) : PromptRequest()
 }
 
 class InteractivePromptBus {
@@ -34,10 +35,21 @@ class InteractivePromptBus {
         }
     }
 
+    suspend fun showQuickLook(title: String, content: String) {
+        val deferred = CompletableDeferred<String?>()
+        _activePrompt.value = PromptRequest.QuickLook(title, content, deferred)
+        try {
+            deferred.await()
+        } finally {
+            _activePrompt.value = null
+        }
+    }
+
     fun submit(result: String?) {
         when (val req = _activePrompt.value) {
             is PromptRequest.Menu -> req.deferred.complete(result)
             is PromptRequest.TextInput -> req.deferred.complete(result)
+            is PromptRequest.QuickLook -> req.deferred.complete(result)
             null -> Unit
         }
     }

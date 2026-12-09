@@ -235,6 +235,7 @@ fun WorkflowEditorScreen(
         source.getOrNull(idx)?.let { act ->
             ActionEditorDialog(
                 initial = act,
+                upstreamBlocks = source.take(idx),
                 onDismiss = { editingActionTarget = null },
                 onSave = { updated ->
                     val list = source.toMutableList().apply { set(idx, updated) }

@@ -6,12 +6,15 @@ import com.relay.automation.model.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
 
 data class DebugStepSnapshot(
     val stepNumber: Int,
     val blockLabel: String,
     val blockPhase: Int,
-    val status: String,
+    val status: String, // READY, COMPLETED, FAILED, STOPPED
     val prevValue: String,
     val localVars: Map<String, String>,
     val globalVars: Map<String, String>,
@@ -26,12 +29,38 @@ class WorkflowRunner(
 ) {
     private val executor = ActionExecutors(context, repository, promptBus)
 
+    private fun extractRepeatItems(block: ActionBlock.RepeatEach, execCtx: ExecutionContext): List<String> {
+        if (block.inputExpr.trim() == "@prev" && execCtx.lastOutput is TypedValue.ListVal) {
+            return (execCtx.lastOutput as TypedValue.ListVal).items
+        }
+        val raw = ExpressionResolver.resolve(block.inputExpr, execCtx)
+        val trimmed = raw.trim()
+        if (trimmed.startsWith("[")) {
+            val parsed = runCatching {
+                Json.parseToJsonElement(trimmed).jsonArray.map { el ->
+                    if (el is JsonPrimitive) el.content else el.toString()
+                }
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        val delim = block.delimiter.replace("\\n", "\n").ifEmpty { "\n" }
+        return raw.split(delim).filter { it.isNotEmpty() }
+    }
+
     suspend fun run(
         workflow: Workflow,
         triggerSource: String,
         initialInput: TypedValue = TypedValue.Empty,
         isExitRun: Boolean = false
-    ): ExecutionLog = withContext(Dispatchers.IO) {
+    ): ExecutionLog = runInternal(workflow, triggerSource, initialInput, isExitRun, depth = 0).first
+
+    private suspend fun runInternal(
+        workflow: Workflow,
+        triggerSource: String,
+        initialInput: TypedValue,
+        isExitRun: Boolean,
+        depth: Int
+    ): Pair<ExecutionLog, TypedValue> = withContext(Dispatchers.IO) {
         val execCtx = ExecutionContext(
             appContext = context.applicationContext,
             initialInput = initialInput,
@@ -46,8 +75,8 @@ class WorkflowRunner(
                 success = true,
                 summary = "Skipped: constraints not met"
             )
-            repository.recordLog(skipped)
-            return@withContext skipped
+            if (depth == 0) repository.recordLog(skipped)
+            return@withContext skipped to TypedValue.Empty
         }
 
         val blocks = if (isExitRun) workflow.exitActions else workflow.actions
@@ -80,9 +109,42 @@ class WorkflowRunner(
                             val count = ExpressionResolver.resolve(block.countExpr, execCtx).toIntOrNull()?.coerceIn(0, 50) ?: 1
                             traces.add(BlockTrace(block.id, block.label, true, "Loop x$count", System.currentTimeMillis() - start))
                             repeat(count) { idx ->
-                                execCtx.localVars["repeat_index"] = (idx + 1).toString()
-                                runBlockList(block.body)
+                                if (!stopped && failedError == null) {
+                                    execCtx.localVars["repeat_index"] = (idx + 1).toString()
+                                    runBlockList(block.body)
+                                }
                             }
+                        }
+                        is ActionBlock.RepeatEach -> {
+                            val items = extractRepeatItems(block, execCtx).take(100)
+                            traces.add(BlockTrace(block.id, block.label, true, "For-each ${items.size} item(s)", System.currentTimeMillis() - start))
+                            val collected = mutableListOf<String>()
+                            items.forEachIndexed { idx, item ->
+                                if (!stopped && failedError == null) {
+                                    execCtx.localVars["repeat_index"] = (idx + 1).toString()
+                                    execCtx.localVars["repeat_item"] = item
+                                    execCtx.lastOutput = TypedValue.Text(item)
+                                    runBlockList(block.body)
+                                    collected.add(execCtx.lastOutput.asString())
+                                }
+                            }
+                            if (collected.isNotEmpty()) {
+                                val out = TypedValue.ListVal(collected)
+                                execCtx.blockOutputs[block.id] = out
+                                execCtx.lastOutput = out
+                            }
+                        }
+                        is ActionBlock.RunWorkflow -> {
+                            if (depth >= 5) throw IllegalStateException("Max sub-workflow depth (5) exceeded")
+                            val target = repository.getWorkflow(block.workflowId)
+                                ?: repository.workflows.value.firstOrNull { it.name.equals(block.workflowName, ignoreCase = true) }
+                                ?: throw IllegalStateException("Sub-workflow not found: ${block.workflowName.ifBlank { block.workflowId }}")
+                            val subInput = TypedValue.Text(ExpressionResolver.resolve(block.inputExpr, execCtx))
+                            val (subLog, subOut) = runInternal(target, "Sub-workflow (${workflow.name})", subInput, isExitRun = false, depth = depth + 1)
+                            if (!subLog.success) throw IllegalStateException("Sub-workflow '${target.name}' failed: ${subLog.summary}")
+                            execCtx.blockOutputs[block.id] = subOut
+                            if (subOut !is TypedValue.Empty) execCtx.lastOutput = subOut
+                            traces.add(BlockTrace(block.id, block.label, true, subOut.asString().take(120), System.currentTimeMillis() - start))
                         }
                         else -> {
                             val out = executor.execute(block, execCtx)
@@ -128,8 +190,8 @@ class WorkflowRunner(
                 ?: "Completed ${traces.size} block(s) • Output: ${execCtx.lastOutput.asString().take(60)}",
             traces = traces
         )
-        repository.recordLog(log)
-        log
+        if (depth == 0) repository.recordLog(log)
+        log to execCtx.lastOutput
     }
 
     suspend fun runDebug(
@@ -196,6 +258,36 @@ class WorkflowRunner(
                                     stepBlockList(block.body)
                                 }
                             }
+                        }
+                        is ActionBlock.RepeatEach -> {
+                            val items = extractRepeatItems(block, execCtx).take(100)
+                            traces.add(BlockTrace(block.id, block.label, true, "For-each ${items.size} item(s)", System.currentTimeMillis() - start))
+                            val collected = mutableListOf<String>()
+                            items.forEachIndexed { idx, item ->
+                                if (!stopped && failedError == null) {
+                                    execCtx.localVars["repeat_index"] = (idx + 1).toString()
+                                    execCtx.localVars["repeat_item"] = item
+                                    execCtx.lastOutput = TypedValue.Text(item)
+                                    stepBlockList(block.body)
+                                    collected.add(execCtx.lastOutput.asString())
+                                }
+                            }
+                            if (collected.isNotEmpty()) {
+                                val out = TypedValue.ListVal(collected)
+                                execCtx.blockOutputs[block.id] = out
+                                execCtx.lastOutput = out
+                            }
+                        }
+                        is ActionBlock.RunWorkflow -> {
+                            val target = repository.getWorkflow(block.workflowId)
+                                ?: repository.workflows.value.firstOrNull { it.name.equals(block.workflowName, ignoreCase = true) }
+                                ?: throw IllegalStateException("Sub-workflow not found: ${block.workflowName.ifBlank { block.workflowId }}")
+                            val subInput = TypedValue.Text(ExpressionResolver.resolve(block.inputExpr, execCtx))
+                            val (subLog, subOut) = runInternal(target, "Debug Sub-workflow (${workflow.name})", subInput, isExitRun = false, depth = 1)
+                            if (!subLog.success) throw IllegalStateException("Sub-workflow '${target.name}' failed: ${subLog.summary}")
+                            execCtx.blockOutputs[block.id] = subOut
+                            if (subOut !is TypedValue.Empty) execCtx.lastOutput = subOut
+                            traces.add(BlockTrace(block.id, block.label, true, subOut.asString().take(120), System.currentTimeMillis() - start))
                         }
                         else -> {
                             val out = executor.execute(block, execCtx)

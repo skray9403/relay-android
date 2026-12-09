@@ -499,7 +499,98 @@ class ActionExecutors(
             }
         }
 
-        is ActionBlock.IfBranch, is ActionBlock.RepeatCount, is ActionBlock.WaitDelay, is ActionBlock.StopWorkflow -> TypedValue.Empty
+        // --- Shortcuts Parity: Collections, Quick Look, Media/Files, PIM/Device ---
+        is ActionBlock.ListOperation -> {
+            val raw = ExpressionResolver.resolve(block.inputExpr, ctx)
+            val delim = block.arg.replace("\\n", "\n").ifEmpty { "\n" }
+            val items: List<String> = if (block.inputExpr.trim() == "@prev" && ctx.lastOutput is TypedValue.ListVal) {
+                (ctx.lastOutput as TypedValue.ListVal).items
+            } else {
+                val trimmed = raw.trim()
+                if (trimmed.startsWith("[")) {
+                    runCatching {
+                        Json.parseToJsonElement(trimmed).jsonArray.map { el ->
+                            if (el is JsonPrimitive) el.content else el.toString()
+                        }
+                    }.getOrElse { raw.split(delim).filter { it.isNotEmpty() } }
+                } else {
+                    raw.split(delim).filter { it.isNotEmpty() }
+                }
+            }
+            when (block.operation.uppercase(Locale.US)) {
+                "SPLIT" -> TypedValue.ListVal(raw.split(delim).map { it.trim() }.filter { it.isNotEmpty() })
+                "JOIN" -> TypedValue.Text(items.joinToString(delim))
+                "FILTER_CONTAINS" -> TypedValue.ListVal(items.filter { it.contains(block.arg, ignoreCase = true) })
+                "SORT_ASC" -> TypedValue.ListVal(items.sorted())
+                "SORT_DESC" -> TypedValue.ListVal(items.sortedDescending())
+                "UNIQUE" -> TypedValue.ListVal(items.distinct())
+                "REVERSE" -> TypedValue.ListVal(items.reversed())
+                "FIRST" -> TypedValue.Text(items.firstOrNull().orEmpty())
+                "LAST" -> TypedValue.Text(items.lastOrNull().orEmpty())
+                "COUNT" -> TypedValue.Number(items.size.toDouble())
+                else -> TypedValue.ListVal(items)
+            }
+        }
+
+        is ActionBlock.DictionaryOperation -> {
+            val raw = ExpressionResolver.resolve(block.inputExpr, ctx).trim()
+            val key = ExpressionResolver.resolve(block.keyExpr, ctx)
+            val value = ExpressionResolver.resolve(block.valueExpr, ctx)
+            val map = mutableMapOf<String, JsonElement>()
+            if (raw.startsWith("{")) {
+                runCatching {
+                    Json.parseToJsonElement(raw).jsonObject.forEach { (k, v) -> map[k] = v }
+                }
+            }
+            when (block.operation.uppercase(Locale.US)) {
+                "CREATE" -> {
+                    val fresh = mutableMapOf<String, JsonElement>()
+                    if (key.isNotBlank()) fresh[key] = JsonPrimitive(value)
+                    TypedValue.Json(JsonObject(fresh).toString())
+                }
+                "SET" -> {
+                    map[key] = JsonPrimitive(value)
+                    TypedValue.Json(JsonObject(map).toString())
+                }
+                "GET" -> {
+                    val el = map[key]
+                    val out = when (el) {
+                        is JsonPrimitive -> el.content
+                        null, is JsonNull -> ""
+                        else -> el.toString()
+                    }
+                    TypedValue.Text(out)
+                }
+                "DELETE" -> {
+                    map.remove(key)
+                    TypedValue.Json(JsonObject(map).toString())
+                }
+                "KEYS" -> TypedValue.ListVal(map.keys.toList())
+                "VALUES" -> TypedValue.ListVal(map.values.map { if (it is JsonPrimitive) it.content else it.toString() })
+                else -> TypedValue.Json(JsonObject(map).toString())
+            }
+        }
+
+        is ActionBlock.QuickLook -> {
+            val title = ExpressionResolver.resolve(block.titleExpr, ctx).ifBlank { "Quick Look" }
+            val content = ExpressionResolver.resolve(block.contentExpr, ctx)
+            promptBus.showQuickLook(title, content)
+            TypedValue.Text(content)
+        }
+
+        is ActionBlock.FileOperation -> MediaFileExecutors.executeFileOperation(context, block, ctx)
+        is ActionBlock.ImageTransform -> MediaFileExecutors.executeImageTransform(context, block, ctx)
+        is ActionBlock.MakePdf -> MediaFileExecutors.executeMakePdf(context, block, ctx)
+        is ActionBlock.OcrExtractText -> MediaFileExecutors.executeOcr(context, block, ctx)
+        is ActionBlock.DateMath -> PimDeviceExecutors.executeDateMath(block, ctx)
+        is ActionBlock.CalendarAction -> PimDeviceExecutors.executeCalendarAction(context, block, ctx)
+        is ActionBlock.ContactsAction -> PimDeviceExecutors.executeContactsAction(context, block, ctx)
+        is ActionBlock.AlarmTimerAction -> PimDeviceExecutors.executeAlarmTimer(context, block, ctx)
+        is ActionBlock.GetLocation -> PimDeviceExecutors.executeGetLocation(context, block, ctx)
+        is ActionBlock.GetDeviceDetails -> PimDeviceExecutors.executeGetDeviceDetails(context, block)
+
+        is ActionBlock.IfBranch, is ActionBlock.RepeatCount, is ActionBlock.RepeatEach,
+        is ActionBlock.RunWorkflow, is ActionBlock.WaitDelay, is ActionBlock.StopWorkflow -> TypedValue.Empty
     }
 
     private fun parseShellArgs(raw: String): Array<String> {

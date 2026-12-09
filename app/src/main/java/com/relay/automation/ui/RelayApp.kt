@@ -11,7 +11,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -206,6 +212,38 @@ fun RelayApp() {
                 },
                 dismissButton = {
                     TextButton(onClick = { app.promptBus.submit(null) }) { Text("Cancel") }
+                }
+            )
+        }
+        is PromptRequest.QuickLook -> {
+            AlertDialog(
+                onDismissRequest = { app.promptBus.submit(null) },
+                title = { Text(req.title) },
+                text = {
+                    Box(
+                        modifier = Modifier
+                            .heightIn(max = 380.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Text(
+                            req.content.ifBlank { "(empty)" },
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = if (req.content.trimStart().startsWith("{") || req.content.trimStart().startsWith("[")) {
+                                FontFamily.Monospace
+                            } else {
+                                FontFamily.Default
+                            }
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = { app.promptBus.submit("ok") }) { Text("Done") }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText(req.title, req.content))
+                    }) { Text("Copy") }
                 }
             )
         }

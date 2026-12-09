@@ -27,12 +27,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.relay.automation.RelayApplication
 import com.relay.automation.backend.TaskerPluginHost
 import com.relay.automation.model.ActionBlock
 import com.relay.automation.model.ConstraintSpec
 import com.relay.automation.model.TriggerSpec
 
-private val magicTokens = listOf("@prev", "%battery", "%time", "%wifi_ssid", "%share_input", "%clipboard")
+private val magicTokens = listOf("@prev", "%repeat_item", "%repeat_index", "%battery", "%time", "%wifi_ssid", "%share_input", "%clipboard", "%lat", "%lon", "%address")
 
 fun actionCatalog(): List<Pair<String, ActionBlock>> = listOf(
     "P1: If / Else Branch" to ActionBlock.IfBranch(),
@@ -72,23 +73,76 @@ fun actionCatalog(): List<Pair<String, ActionBlock>> = listOf(
     "P3: Root Shell (su -c)" to ActionBlock.RootShell(),
     "P4: AI Prompt (Gemini / OpenAI / Ollama)" to ActionBlock.AiPrompt(),
     "P4: Termux Run Command" to ActionBlock.TermuxCommand(),
-    "P4: Desktop Bridge (Fedora Link / Tailscale)" to ActionBlock.DesktopBridge()
+    "P4: Desktop Bridge (Fedora Link / Tailscale)" to ActionBlock.DesktopBridge(),
+    "Shortcuts: Repeat with Each (List/JSON)" to ActionBlock.RepeatEach(),
+    "Shortcuts: List Operation (Split/Filter/Sort)" to ActionBlock.ListOperation(),
+    "Shortcuts: Dictionary (Create/Set/Get/Keys)" to ActionBlock.DictionaryOperation(),
+    "Shortcuts: Run Sub-Workflow" to ActionBlock.RunWorkflow(),
+    "Shortcuts: Quick Look Preview" to ActionBlock.QuickLook(),
+    "Media/File: File Read/Write/Append/Zip" to ActionBlock.FileOperation(),
+    "Media/File: Image Resize/Convert/Crop" to ActionBlock.ImageTransform(),
+    "Media/File: Make PDF (Text or Image)" to ActionBlock.MakePdf(),
+    "Media/File: OCR Extract Text (ML Kit)" to ActionBlock.OcrExtractText(),
+    "PIM: Date & Time Math / Format" to ActionBlock.DateMath(),
+    "PIM: Calendar Find / Create Event" to ActionBlock.CalendarAction(),
+    "PIM: Find Contacts" to ActionBlock.ContactsAction(),
+    "PIM: Set Alarm / Start Timer" to ActionBlock.AlarmTimerAction(),
+    "PIM: Get Current Location & Address" to ActionBlock.GetLocation(),
+    "PIM: Get Device Details" to ActionBlock.GetDeviceDetails()
 )
 
 @Composable
-private fun MagicTokenRow(onInsert: (String) -> Unit) {
+private fun MagicTokenRow(
+    upstreamBlocks: List<ActionBlock> = emptyList(),
+    onInsert: (String) -> Unit
+) {
+    var showMagicPicker by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
+        if (upstreamBlocks.isNotEmpty()) {
+            FilledTonalButton(
+                onClick = { showMagicPicker = true },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+            ) {
+                Text("Magic Var...", style = MaterialTheme.typography.labelSmall)
+            }
+        }
         magicTokens.forEach { tok ->
             AssistChip(
                 onClick = { onInsert(tok) },
                 label = { Text(tok, style = MaterialTheme.typography.labelSmall) }
             )
         }
+    }
+    if (showMagicPicker) {
+        AlertDialog(
+            onDismissRequest = { showMagicPicker = false },
+            title = { Text("Select Magic Variable") },
+            text = {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    itemsIndexed(upstreamBlocks) { idx, blk ->
+                        FilledTonalButton(
+                            onClick = {
+                                onInsert("@${blk.id}")
+                                showMagicPicker = false
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("#${idx + 1}: ${blk.label}", maxLines = 1)
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { showMagicPicker = false }) { Text("Close") } }
+        )
     }
 }
 
@@ -620,6 +674,7 @@ private fun NestedActionListSection(
 @Composable
 fun ActionEditorDialog(
     initial: ActionBlock,
+    upstreamBlocks: List<ActionBlock> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (ActionBlock) -> Unit
 ) {
@@ -627,6 +682,7 @@ fun ActionEditorDialog(
     var current by remember(initial) { mutableStateOf(initial) }
     var showAppPicker by remember { mutableStateOf(false) }
     var showPluginPicker by remember { mutableStateOf(false) }
+    var showWorkflowPicker by remember { mutableStateOf(false) }
 
     val pluginConfigLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -662,7 +718,7 @@ fun ActionEditorDialog(
                 when (val a = current) {
                     is ActionBlock.IfBranch -> {
                         OutlinedTextField(value = a.leftExpr, onValueChange = { current = a.copy(leftExpr = it) }, label = { Text("Left Expression") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        MagicTokenRow { tok -> current = a.copy(leftExpr = a.leftExpr + tok) }
+                        MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(leftExpr = a.leftExpr + tok) }
                         OptionChipsRow(listOf("equals", "not_equals", "contains", "regex", "gt", "lt"), a.operator) { current = a.copy(operator = it) }
                         OutlinedTextField(value = a.rightExpr, onValueChange = { current = a.copy(rightExpr = it) }, label = { Text("Right Expression") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         HorizontalDivider()
@@ -676,7 +732,7 @@ fun ActionEditorDialog(
                     }
                     is ActionBlock.RepeatCount -> {
                         OutlinedTextField(value = a.countExpr, onValueChange = { current = a.copy(countExpr = it) }, label = { Text("Repeat Count") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        MagicTokenRow { tok -> current = a.copy(countExpr = a.countExpr + tok) }
+                        MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(countExpr = a.countExpr + tok) }
                         HorizontalDivider()
                         NestedActionListSection("Loop Body (${a.body.size})", a.body) { updated ->
                             current = a.copy(body = updated)
@@ -685,7 +741,7 @@ fun ActionEditorDialog(
                     is ActionBlock.SetVariable -> {
                         OutlinedTextField(value = a.name, onValueChange = { current = a.copy(name = it) }, label = { Text("Variable Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(value = a.valueExpr, onValueChange = { current = a.copy(valueExpr = it) }, label = { Text("Value Expression") }, modifier = Modifier.fillMaxWidth())
-                        MagicTokenRow { tok -> current = a.copy(valueExpr = a.valueExpr + tok) }
+                        MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(valueExpr = a.valueExpr + tok) }
                         ToggleRow("Save as Global %var", a.isGlobal) { current = a.copy(isGlobal = it) }
                     }
                     is ActionBlock.WaitDelay -> {
@@ -731,13 +787,13 @@ fun ActionEditorDialog(
                     }
                     is ActionBlock.SpeakText -> {
                         OutlinedTextField(value = a.textExpr, onValueChange = { current = a.copy(textExpr = it) }, label = { Text("Text to Speak") }, modifier = Modifier.fillMaxWidth())
-                        MagicTokenRow { tok -> current = a.copy(textExpr = a.textExpr + tok) }
+                        MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(textExpr = a.textExpr + tok) }
                     }
                     is ActionBlock.HttpRequest -> {
                         OptionChipsRow(listOf("GET", "POST", "PUT", "DELETE"), a.method) { current = a.copy(method = it) }
                         OutlinedTextField(value = a.urlExpr, onValueChange = { current = a.copy(urlExpr = it) }, label = { Text("URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(value = a.bodyExpr, onValueChange = { current = a.copy(bodyExpr = it) }, label = { Text("JSON Body (optional)") }, minLines = 2, modifier = Modifier.fillMaxWidth())
-                        MagicTokenRow { tok -> current = a.copy(urlExpr = a.urlExpr + tok) }
+                        MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(urlExpr = a.urlExpr + tok) }
                     }
                     is ActionBlock.JsonExtract -> {
                         OutlinedTextField(value = a.inputExpr, onValueChange = { current = a.copy(inputExpr = it) }, label = { Text("JSON Input") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -751,13 +807,13 @@ fun ActionEditorDialog(
                     }
                     is ActionBlock.MathEval -> {
                         OutlinedTextField(value = a.expression, onValueChange = { current = a.copy(expression = it) }, label = { Text("Math Expression") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        MagicTokenRow { tok -> current = a.copy(expression = a.expression + tok) }
+                        MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(expression = a.expression + tok) }
                     }
                     is ActionBlock.ClipboardAction -> {
                         ToggleRow("Write to Clipboard (off = Read)", a.write) { current = a.copy(write = it) }
                         if (a.write) {
                             OutlinedTextField(value = a.textExpr, onValueChange = { current = a.copy(textExpr = it) }, label = { Text("Text to Copy") }, modifier = Modifier.fillMaxWidth())
-                            MagicTokenRow { tok -> current = a.copy(textExpr = a.textExpr + tok) }
+                            MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(textExpr = a.textExpr + tok) }
                         }
                     }
                     is ActionBlock.LaunchApp -> {
@@ -768,7 +824,7 @@ fun ActionEditorDialog(
                     }
                     is ActionBlock.OpenUrl -> {
                         OutlinedTextField(value = a.urlExpr, onValueChange = { current = a.copy(urlExpr = it) }, label = { Text("URL / Deep Link") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        MagicTokenRow { tok -> current = a.copy(urlExpr = a.urlExpr + tok) }
+                        MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(urlExpr = a.urlExpr + tok) }
                     }
                     is ActionBlock.SendIntent -> {
                         OutlinedTextField(value = a.action, onValueChange = { current = a.copy(action = it) }, label = { Text("Intent Action") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -779,15 +835,15 @@ fun ActionEditorDialog(
                     is ActionBlock.ShowNotification -> {
                         OutlinedTextField(value = a.titleExpr, onValueChange = { current = a.copy(titleExpr = it) }, label = { Text("Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(value = a.bodyExpr, onValueChange = { current = a.copy(bodyExpr = it) }, label = { Text("Body") }, modifier = Modifier.fillMaxWidth())
-                        MagicTokenRow { tok -> current = a.copy(bodyExpr = a.bodyExpr + tok) }
+                        MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(bodyExpr = a.bodyExpr + tok) }
                     }
                     is ActionBlock.ShowToast -> {
                         OutlinedTextField(value = a.messageExpr, onValueChange = { current = a.copy(messageExpr = it) }, label = { Text("Toast Message") }, modifier = Modifier.fillMaxWidth())
-                        MagicTokenRow { tok -> current = a.copy(messageExpr = a.messageExpr + tok) }
+                        MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(messageExpr = a.messageExpr + tok) }
                     }
                     is ActionBlock.ShareOutput -> {
                         OutlinedTextField(value = a.textExpr, onValueChange = { current = a.copy(textExpr = it) }, label = { Text("Text to Share") }, modifier = Modifier.fillMaxWidth())
-                        MagicTokenRow { tok -> current = a.copy(textExpr = a.textExpr + tok) }
+                        MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(textExpr = a.textExpr + tok) }
                     }
                     is ActionBlock.UiTap -> {
                         var xStr by remember(a.id) { mutableStateOf(a.x.toInt().toString()) }
@@ -843,7 +899,7 @@ fun ActionEditorDialog(
                         OutlinedTextField(value = a.titleExpr, onValueChange = { current = a.copy(titleExpr = it) }, label = { Text("Overlay Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(value = a.bodyExpr, onValueChange = { current = a.copy(bodyExpr = it) }, label = { Text("Overlay Body") }, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(value = a.buttonLabel, onValueChange = { current = a.copy(buttonLabel = it) }, label = { Text("Button Label") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        MagicTokenRow { tok -> current = a.copy(bodyExpr = a.bodyExpr + tok) }
+                        MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(bodyExpr = a.bodyExpr + tok) }
                     }
                     is ActionBlock.RootShell -> {
                         OutlinedTextField(value = a.commandExpr, onValueChange = { current = a.copy(commandExpr = it) }, label = { Text("Root Command (su -c)") }, minLines = 2, modifier = Modifier.fillMaxWidth())
@@ -861,12 +917,12 @@ fun ActionEditorDialog(
                         OutlinedTextField(value = a.endpointUrl, onValueChange = { current = a.copy(endpointUrl = it) }, label = { Text("Custom Endpoint URL (optional / Ollama)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(value = a.systemPrompt, onValueChange = { current = a.copy(systemPrompt = it) }, label = { Text("System Prompt") }, minLines = 2, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(value = a.promptExpr, onValueChange = { current = a.copy(promptExpr = it) }, label = { Text("User Prompt") }, minLines = 2, modifier = Modifier.fillMaxWidth())
-                        MagicTokenRow { tok -> current = a.copy(promptExpr = a.promptExpr + tok) }
+                        MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(promptExpr = a.promptExpr + tok) }
                     }
                     is ActionBlock.TermuxCommand -> {
                         OutlinedTextField(value = a.executablePath, onValueChange = { current = a.copy(executablePath = it) }, label = { Text("Executable Path") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(value = a.argumentsExpr, onValueChange = { current = a.copy(argumentsExpr = it) }, label = { Text("Arguments") }, minLines = 2, modifier = Modifier.fillMaxWidth())
-                        MagicTokenRow { tok -> current = a.copy(argumentsExpr = a.argumentsExpr + tok) }
+                        MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(argumentsExpr = a.argumentsExpr + tok) }
                         OutlinedTextField(value = a.workingDir, onValueChange = { current = a.copy(workingDir = it) }, label = { Text("Working Directory") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         ToggleRow("Run in Background", a.background) { current = a.copy(background = it) }
                     }
@@ -875,7 +931,117 @@ fun ActionEditorDialog(
                         OutlinedTextField(value = a.tokenVar, onValueChange = { current = a.copy(tokenVar = it) }, label = { Text("Bearer Token Var (e.g. desktop_token)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(value = a.actionName, onValueChange = { current = a.copy(actionName = it) }, label = { Text("Action Name (e.g. notify, clipboard, cmd)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(value = a.payloadExpr, onValueChange = { current = a.copy(payloadExpr = it) }, label = { Text("Payload") }, minLines = 2, modifier = Modifier.fillMaxWidth())
-                        MagicTokenRow { tok -> current = a.copy(payloadExpr = a.payloadExpr + tok) }
+                        MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(payloadExpr = a.payloadExpr + tok) }
+                    }
+                    is ActionBlock.RepeatEach -> {
+                        OutlinedTextField(value = a.inputExpr, onValueChange = { current = a.copy(inputExpr = it) }, label = { Text("Input List / JSON Array / Text") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(inputExpr = a.inputExpr + tok) }
+                        OutlinedTextField(value = a.delimiter, onValueChange = { current = a.copy(delimiter = it) }, label = { Text("Split Delimiter (if text, e.g. \\n or ,)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        HorizontalDivider()
+                        NestedActionListSection("Loop Body (${a.body.size}) — uses %repeat_item", a.body) { updated ->
+                            current = a.copy(body = updated)
+                        }
+                    }
+                    is ActionBlock.ListOperation -> {
+                        OptionChipsRow(listOf("SPLIT", "JOIN", "FILTER_CONTAINS", "SORT_ASC", "SORT_DESC", "UNIQUE", "REVERSE", "FIRST", "LAST", "COUNT"), a.operation) { current = a.copy(operation = it) }
+                        OutlinedTextField(value = a.inputExpr, onValueChange = { current = a.copy(inputExpr = it) }, label = { Text("Input List / Text") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(inputExpr = a.inputExpr + tok) }
+                        OutlinedTextField(value = a.arg, onValueChange = { current = a.copy(arg = it) }, label = { Text("Delimiter or Filter Text") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    }
+                    is ActionBlock.DictionaryOperation -> {
+                        OptionChipsRow(listOf("CREATE", "SET", "GET", "DELETE", "KEYS", "VALUES"), a.operation) { current = a.copy(operation = it) }
+                        OutlinedTextField(value = a.inputExpr, onValueChange = { current = a.copy(inputExpr = it) }, label = { Text("JSON Dictionary Input") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = a.keyExpr, onValueChange = { current = a.copy(keyExpr = it) }, label = { Text("Key") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = a.valueExpr, onValueChange = { current = a.copy(valueExpr = it) }, label = { Text("Value (for CREATE / SET)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(valueExpr = a.valueExpr + tok) }
+                    }
+                    is ActionBlock.RunWorkflow -> {
+                        OutlinedButton(onClick = { showWorkflowPicker = true }, modifier = Modifier.fillMaxWidth()) {
+                            Text("Pick Target Workflow")
+                        }
+                        Text("Selected: ${a.workflowName.ifBlank { a.workflowId }}", style = MaterialTheme.typography.bodySmall)
+                        OutlinedTextField(value = a.inputExpr, onValueChange = { current = a.copy(inputExpr = it) }, label = { Text("Input to Pass (@prev)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(inputExpr = a.inputExpr + tok) }
+                    }
+                    is ActionBlock.QuickLook -> {
+                        OutlinedTextField(value = a.titleExpr, onValueChange = { current = a.copy(titleExpr = it) }, label = { Text("Preview Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = a.contentExpr, onValueChange = { current = a.copy(contentExpr = it) }, label = { Text("Content to Preview") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                        MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(contentExpr = a.contentExpr + tok) }
+                    }
+                    is ActionBlock.FileOperation -> {
+                        OptionChipsRow(listOf("WRITE", "READ", "APPEND", "LIST", "DELETE", "ZIP", "UNZIP"), a.operation) { current = a.copy(operation = it) }
+                        OutlinedTextField(value = a.pathExpr, onValueChange = { current = a.copy(pathExpr = it) }, label = { Text("Relative Path (in relay_files/) or Absolute") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        if (a.operation in listOf("WRITE", "APPEND")) {
+                            OutlinedTextField(value = a.contentExpr, onValueChange = { current = a.copy(contentExpr = it) }, label = { Text("Content") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                            MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(contentExpr = a.contentExpr + tok) }
+                        }
+                    }
+                    is ActionBlock.ImageTransform -> {
+                        OptionChipsRow(listOf("RESIZE", "CONVERT_JPEG", "CONVERT_PNG", "CONVERT_WEBP", "GRAYSCALE", "CROP_SQUARE"), a.operation) { current = a.copy(operation = it) }
+                        OutlinedTextField(value = a.inputUriExpr, onValueChange = { current = a.copy(inputUriExpr = it) }, label = { Text("Image URI / File Path") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(inputUriExpr = a.inputUriExpr + tok) }
+                        if (a.operation == "RESIZE") {
+                            var wStr by remember(a.id) { mutableStateOf(a.width.toString()) }
+                            OutlinedTextField(value = wStr, onValueChange = { wStr = it; it.toIntOrNull()?.let { v -> current = a.copy(width = v) } }, label = { Text("Target Width (px)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        }
+                        Text("Quality: ${a.quality}%")
+                        Slider(value = a.quality.toFloat(), onValueChange = { current = a.copy(quality = it.toInt()) }, valueRange = 10f..100f)
+                    }
+                    is ActionBlock.MakePdf -> {
+                        OutlinedTextField(value = a.titleExpr, onValueChange = { current = a.copy(titleExpr = it) }, label = { Text("PDF Title / Filename") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = a.contentExpr, onValueChange = { current = a.copy(contentExpr = it) }, label = { Text("Text Content or Image URI") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                        MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(contentExpr = a.contentExpr + tok) }
+                        ToggleRow("Input is Image URI (off = Text)", a.isImageUri) { current = a.copy(isImageUri = it) }
+                    }
+                    is ActionBlock.OcrExtractText -> {
+                        OutlinedTextField(value = a.imageUriExpr, onValueChange = { current = a.copy(imageUriExpr = it) }, label = { Text("Image URI / Path to OCR") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(imageUriExpr = a.imageUriExpr + tok) }
+                    }
+                    is ActionBlock.DateMath -> {
+                        OptionChipsRow(listOf("NOW", "FORMAT", "ADD_MINUTES", "ADD_HOURS", "ADD_DAYS", "ISO_8601", "EPOCH_MS"), a.operation) { current = a.copy(operation = it) }
+                        OutlinedTextField(value = a.inputExpr, onValueChange = { current = a.copy(inputExpr = it) }, label = { Text("Input Date/Epoch (blank = now)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = a.formatPattern, onValueChange = { current = a.copy(formatPattern = it) }, label = { Text("Format (e.g. yyyy-MM-dd HH:mm)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        if (a.operation.startsWith("ADD_")) {
+                            var amtStr by remember(a.id) { mutableStateOf(a.amount.toString()) }
+                            OutlinedTextField(value = amtStr, onValueChange = { amtStr = it; it.toIntOrNull()?.let { v -> current = a.copy(amount = v) } }, label = { Text("Amount (+/-)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                    is ActionBlock.CalendarAction -> {
+                        OptionChipsRow(listOf("FIND_TODAY", "FIND_UPCOMING", "CREATE_EVENT"), a.operation) { current = a.copy(operation = it) }
+                        if (a.operation == "CREATE_EVENT") {
+                            var offStr by remember(a.id) { mutableStateOf(a.offsetMinutes.toString()) }
+                            var durStr by remember(a.id) { mutableStateOf(a.durationMinutes.toString()) }
+                            OutlinedTextField(value = a.titleExpr, onValueChange = { current = a.copy(titleExpr = it) }, label = { Text("Event Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = a.notesExpr, onValueChange = { current = a.copy(notesExpr = it) }, label = { Text("Notes / Description") }, modifier = Modifier.fillMaxWidth())
+                            MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(notesExpr = a.notesExpr + tok) }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(value = offStr, onValueChange = { offStr = it; it.toIntOrNull()?.let { v -> current = a.copy(offsetMinutes = v) } }, label = { Text("Starts in (min)") }, singleLine = true, modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = durStr, onValueChange = { durStr = it; it.toIntOrNull()?.let { v -> current = a.copy(durationMinutes = v) } }, label = { Text("Duration (min)") }, singleLine = true, modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                    is ActionBlock.ContactsAction -> {
+                        OutlinedTextField(value = a.queryExpr, onValueChange = { current = a.copy(queryExpr = it) }, label = { Text("Search Name or Phone (blank = first 20)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(queryExpr = a.queryExpr + tok) }
+                    }
+                    is ActionBlock.AlarmTimerAction -> {
+                        OptionChipsRow(listOf("TIMER", "ALARM"), a.mode) { current = a.copy(mode = it) }
+                        OutlinedTextField(value = a.labelExpr, onValueChange = { current = a.copy(labelExpr = it) }, label = { Text("Label") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        var p1 by remember(a.id) { mutableStateOf(a.hourOrSeconds.toString()) }
+                        var p2 by remember(a.id) { mutableStateOf(a.minute.toString()) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(value = p1, onValueChange = { p1 = it; it.toIntOrNull()?.let { v -> current = a.copy(hourOrSeconds = v) } }, label = { Text(if (a.mode == "ALARM") "Hour (0-23)" else "Seconds") }, singleLine = true, modifier = Modifier.weight(1f))
+                            if (a.mode == "ALARM") {
+                                OutlinedTextField(value = p2, onValueChange = { p2 = it; it.toIntOrNull()?.let { v -> current = a.copy(minute = v) } }, label = { Text("Minute (0-59)") }, singleLine = true, modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                    is ActionBlock.GetLocation -> {
+                        ToggleRow("Include Reverse-Geocoded Address", a.includeAddress) { current = a.copy(includeAddress = it) }
+                        Text("Outputs JSON and sets %lat, %lon, %address.", style = MaterialTheme.typography.labelSmall)
+                    }
+                    is ActionBlock.GetDeviceDetails -> {
+                        OptionChipsRow(listOf("BATTERY", "WIFI_SSID", "MODEL", "ANDROID_VERSION", "STORAGE_FREE_MB", "IP_ADDRESS", "SCREEN_BRIGHTNESS"), a.metric) { current = a.copy(metric = it) }
                     }
                     else -> Text(a.label)
                 }
@@ -907,5 +1073,34 @@ fun ActionEditorDialog(
             }
             showPluginPicker = false
         }
+    }
+
+    if (showWorkflowPicker) {
+        val allWfs = RelayApplication.instance.repository.workflows.value
+        AlertDialog(
+            onDismissRequest = { showWorkflowPicker = false },
+            title = { Text("Select Target Workflow") },
+            text = {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    itemsIndexed(allWfs) { _, wfItem ->
+                        FilledTonalButton(
+                            onClick = {
+                                val a = current
+                                if (a is ActionBlock.RunWorkflow) {
+                                    current = a.copy(workflowId = wfItem.id, workflowName = wfItem.name)
+                                }
+                                showWorkflowPicker = false
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(wfItem.name) }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { showWorkflowPicker = false }) { Text("Close") } }
+        )
     }
 }

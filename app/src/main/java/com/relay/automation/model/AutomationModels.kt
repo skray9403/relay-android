@@ -673,6 +673,171 @@ sealed class ActionBlock {
         override val label get() = "Desktop Bridge ($actionName)"
         override val phase get() = 4
     }
+
+    // --- Shortcuts Parity: Collections, Sub-Workflows & Quick Look ---
+    @Serializable @SerialName("repeat_each")
+    data class RepeatEach(
+        override val id: String = UUID.randomUUID().toString(),
+        val inputExpr: String = "@prev",
+        val delimiter: String = "\n",
+        val body: List<ActionBlock> = emptyList()
+    ) : ActionBlock() {
+        override val label get() = "Repeat with Each in $inputExpr (${body.size} blocks)"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("list_op")
+    data class ListOperation(
+        override val id: String = UUID.randomUUID().toString(),
+        val inputExpr: String = "@prev",
+        val operation: String = "SPLIT", // SPLIT, JOIN, FILTER_CONTAINS, SORT_ASC, SORT_DESC, UNIQUE, FIRST, LAST, COUNT, REVERSE
+        val arg: String = "\n"
+    ) : ActionBlock() {
+        override val label get() = "List $operation"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("dict_op")
+    data class DictionaryOperation(
+        override val id: String = UUID.randomUUID().toString(),
+        val inputExpr: String = "@prev",
+        val operation: String = "SET", // CREATE, SET, GET, DELETE, KEYS, VALUES
+        val keyExpr: String = "key",
+        val valueExpr: String = "value"
+    ) : ActionBlock() {
+        override val label get() = "Dictionary $operation '$keyExpr'"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("run_workflow")
+    data class RunWorkflow(
+        override val id: String = UUID.randomUUID().toString(),
+        val workflowId: String = "",
+        val workflowName: String = "Select Workflow",
+        val inputExpr: String = "@prev"
+    ) : ActionBlock() {
+        override val label get() = "Run Workflow: ${workflowName.ifBlank { workflowId }}"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("quick_look")
+    data class QuickLook(
+        override val id: String = UUID.randomUUID().toString(),
+        val titleExpr: String = "Quick Look",
+        val contentExpr: String = "@prev"
+    ) : ActionBlock() {
+        override val label get() = "Quick Look: $titleExpr"
+        override val phase get() = 1
+    }
+
+    // --- Shortcuts Parity: File, Image, PDF & ML Kit OCR ---
+    @Serializable @SerialName("file_op")
+    data class FileOperation(
+        override val id: String = UUID.randomUUID().toString(),
+        val operation: String = "WRITE", // READ, WRITE, APPEND, LIST, DELETE, ZIP, UNZIP
+        val pathExpr: String = "notes.txt",
+        val contentExpr: String = "@prev"
+    ) : ActionBlock() {
+        override val label get() = "File $operation: $pathExpr"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("image_transform")
+    data class ImageTransform(
+        override val id: String = UUID.randomUUID().toString(),
+        val inputUriExpr: String = "@prev",
+        val operation: String = "RESIZE", // RESIZE, CONVERT_JPEG, CONVERT_PNG, CONVERT_WEBP, GRAYSCALE, CROP_SQUARE
+        val width: Int = 1080,
+        val quality: Int = 85
+    ) : ActionBlock() {
+        override val label get() = "Image $operation (${width}px)"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("make_pdf")
+    data class MakePdf(
+        override val id: String = UUID.randomUUID().toString(),
+        val titleExpr: String = "Relay Document",
+        val contentExpr: String = "@prev",
+        val isImageUri: Boolean = false
+    ) : ActionBlock() {
+        override val label get() = "Make PDF: $titleExpr"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("ocr_text")
+    data class OcrExtractText(
+        override val id: String = UUID.randomUUID().toString(),
+        val imageUriExpr: String = "@prev"
+    ) : ActionBlock() {
+        override val label get() = "OCR Extract Text (ML Kit)"
+        override val phase get() = 1
+    }
+
+    // --- Shortcuts Parity: Date, Calendar, Contacts, Alarms, Location & Device ---
+    @Serializable @SerialName("date_math")
+    data class DateMath(
+        override val id: String = UUID.randomUUID().toString(),
+        val operation: String = "NOW", // NOW, FORMAT, ADD_MINUTES, ADD_HOURS, ADD_DAYS, ISO_8601, EPOCH_MS
+        val inputExpr: String = "",
+        val formatPattern: String = "yyyy-MM-dd HH:mm",
+        val amount: Int = 0
+    ) : ActionBlock() {
+        override val label get() = "Date $operation ($formatPattern)"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("calendar_action")
+    data class CalendarAction(
+        override val id: String = UUID.randomUUID().toString(),
+        val operation: String = "FIND_TODAY", // FIND_TODAY, FIND_UPCOMING, CREATE_EVENT
+        val titleExpr: String = "Relay Event",
+        val notesExpr: String = "@prev",
+        val offsetMinutes: Int = 30,
+        val durationMinutes: Int = 60
+    ) : ActionBlock() {
+        override val label get() = "Calendar: $operation"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("contacts_action")
+    data class ContactsAction(
+        override val id: String = UUID.randomUUID().toString(),
+        val queryExpr: String = "@prev"
+    ) : ActionBlock() {
+        override val label get() = "Find Contacts: $queryExpr"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("alarm_timer")
+    data class AlarmTimerAction(
+        override val id: String = UUID.randomUUID().toString(),
+        val mode: String = "TIMER", // TIMER, ALARM
+        val labelExpr: String = "Relay Timer",
+        val hourOrSeconds: Int = 300,
+        val minute: Int = 0
+    ) : ActionBlock() {
+        override val label get() = if (mode == "ALARM") "Set Alarm %02d:%02d".format(hourOrSeconds, minute) else "Start Timer (${hourOrSeconds}s)"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("get_location")
+    data class GetLocation(
+        override val id: String = UUID.randomUUID().toString(),
+        val includeAddress: Boolean = true
+    ) : ActionBlock() {
+        override val label get() = "Get Current Location"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("device_details")
+    data class GetDeviceDetails(
+        override val id: String = UUID.randomUUID().toString(),
+        val metric: String = "BATTERY" // BATTERY, WIFI_SSID, MODEL, ANDROID_VERSION, STORAGE_FREE_MB, IP_ADDRESS, SCREEN_BRIGHTNESS
+    ) : ActionBlock() {
+        override val label get() = "Device Detail: $metric"
+        override val phase get() = 1
+    }
 }
 
 @Serializable

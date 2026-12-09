@@ -36,3 +36,8 @@
 -keep class moe.shizuku.server.** { *; }
 -dontwarn rikka.shizuku.**
 -dontwarn moe.shizuku.**
+
+# ML Kit Text Recognition (OCR)
+-keep class com.google.mlkit.** { *; }
+-dontwarn com.google.mlkit.**
+-dontwarn com.google.android.gms.**
