@@ -473,7 +473,7 @@ fun RelaysScreen(
                         val triggerText = wf.triggers.joinToString(" · ") { it.summary }.ifBlank { "Manual" }
                         RelaySegmentedRow(
                             title = wf.name,
-                            subtitle = "$triggerText  ->  ${wf.actions.size} actions",
+                            subtitle = "$triggerText  ->  ${wf.actions.size} ${if (wf.actions.size == 1) "action" else "actions"}",
                             position = segmentPosition(idx, pausedList.size),
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                             selected = wf.id == selectedWorkflowId,
@@ -502,6 +502,7 @@ fun GalleryScreen(
     bottomContentPadding: Dp = 96.dp
 ) {
     var selectedCategory by rememberSaveable { mutableStateOf(GalleryCategory.ALL) }
+    var expandedGalleryId by rememberSaveable { mutableStateOf<String?>(null) }
 
     val catalog = remember { buildGalleryCatalog() }
     val filtered = remember(catalog, selectedCategory) {
@@ -556,7 +557,9 @@ fun GalleryScreen(
 
         items(filtered, key = { it.workflow.id }) { item ->
             val installed = installedWorkflows.any { it.id == item.workflow.id }
+            val isExpanded = expandedGalleryId == item.workflow.id
             Surface(
+                onClick = { expandedGalleryId = if (isExpanded) null else item.workflow.id },
                 shape = RoundedCornerShape(22.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier.fillMaxWidth()
@@ -596,8 +599,24 @@ fun GalleryScreen(
                     Text(
                         text = item.workflow.description,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = if (isExpanded) 10 else 2,
+                        overflow = TextOverflow.Ellipsis
                     )
+                    AnimatedVisibility(visible = isExpanded) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(top = 4.dp)
+                        ) {
+                            item.workflow.actions.forEachIndexed { idx, act ->
+                                Text(
+                                    text = "${idx + 1}. ${act.label}",
+                                    style = RelayMonoStyle,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
 
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -618,7 +637,7 @@ fun GalleryScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "${item.workflow.actions.size} actions",
+                            text = "${item.workflow.actions.size} ${if (item.workflow.actions.size == 1) "action" else "actions"}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -669,6 +688,7 @@ fun ConsoleScreen(
     var syncCfg by remember { mutableStateOf(CloudSyncManager.loadConfig(context)) }
     var syncBusy by remember { mutableStateOf(false) }
     var showSyncForm by rememberSaveable { mutableStateOf(false) }
+    var showSyncTools by rememberSaveable { mutableStateOf(syncCfg.target.isNotBlank()) }
     val localIp = remember { readLocalWifiIp(context) }
 
     val runtimePermLauncher = rememberLauncherForActivityResult(
@@ -1102,9 +1122,18 @@ fun ConsoleScreen(
                         }
                     }
 
+                    TextButton(
+                        onClick = { showSyncTools = !showSyncTools },
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                    ) {
+                        Text(if (showSyncTools) "Hide backup & export tools" else "Show backup & export tools")
+                    }
+
+                    AnimatedVisibility(visible = showSyncTools) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilledTonalButton(
-                            enabled = !syncBusy,
+                            enabled = !syncBusy && syncCfg.target.isNotBlank(),
                             onClick = {
                                 CloudSyncManager.saveConfig(context, syncCfg)
                                 syncBusy = true
@@ -1121,7 +1150,7 @@ fun ConsoleScreen(
                             modifier = Modifier.weight(1f)
                         ) { Text(if (syncBusy) "Syncing..." else "Push encrypted") }
                         OutlinedButton(
-                            enabled = !syncBusy,
+                            enabled = !syncBusy && syncCfg.target.isNotBlank(),
                             onClick = {
                                 CloudSyncManager.saveConfig(context, syncCfg)
                                 syncBusy = true
@@ -1180,6 +1209,8 @@ fun ConsoleScreen(
                             onClick = { showImportDialog = true },
                             modifier = Modifier.weight(1f)
                         ) { Text("Paste JSON") }
+                    }
+                        }
                     }
                 }
             }
@@ -1479,7 +1510,7 @@ private fun buildGalleryCatalog(): List<GalleryItem> {
             wf.actions.any { it is ActionBlock.TermuxCommand } -> GalleryCategory.BRIDGES to "Termux"
             else -> GalleryCategory.SHORTCUTS to "Standard"
         }
-        val pipeline = wf.actions.joinToString(" -> ") { it.label.take(22) }
+        val pipeline = wf.actions.joinToString(" -> ") { shortBlockName(it) }
         GalleryItem(wf, cat, badge, pipeline)
     }
 
@@ -1577,4 +1608,39 @@ private fun pinWorkflowShortcut(context: Context, wf: Workflow) {
         .setIntent(launchIntent)
         .build()
     ShortcutManagerCompat.requestPinShortcut(context, shortcut, null)
+}
+
+private fun shortBlockName(block: ActionBlock): String = when (block) {
+    is ActionBlock.HttpRequest -> "HTTP ${block.method}"
+    is ActionBlock.JsonExtract -> "JSON Get"
+    is ActionBlock.ClipboardAction -> if (block.write) "Copy" else "Read Clipboard"
+    is ActionBlock.ShowNotification -> "Notify"
+    is ActionBlock.ShowToast -> "Toast"
+    is ActionBlock.OcrExtractText -> "ML Kit OCR"
+    is ActionBlock.QuickLook -> "Quick Look"
+    is ActionBlock.MakePdf -> "Make PDF"
+    is ActionBlock.AskInput -> "Ask Input"
+    is ActionBlock.ChooseMenu -> "Choose Menu"
+    is ActionBlock.DateMath -> "Date"
+    is ActionBlock.DeviceDetails -> "Device Info"
+    is ActionBlock.SetVariable -> "Set %var"
+    is ActionBlock.GetLocation -> "Location"
+    is ActionBlock.CalendarAction -> "Calendar"
+    is ActionBlock.ContactsAction -> "Contacts"
+    is ActionBlock.TermuxCommand -> "Termux"
+    is ActionBlock.RunTaskerTask -> "Tasker"
+    is ActionBlock.MacroDroidTrigger -> "MacroDroid"
+    is ActionBlock.SetDnd -> "DND"
+    is ActionBlock.SetRingerMode -> "Ringer"
+    is ActionBlock.SetBrightness -> "Brightness"
+    is ActionBlock.SetVolume -> "Volume"
+    is ActionBlock.RunJavaScript -> "JavaScript"
+    is ActionBlock.TextTransform -> "Transform"
+    is ActionBlock.RegexMatch -> "Regex"
+    is ActionBlock.IfBranch -> "If / Else"
+    is ActionBlock.RepeatCount -> "Repeat"
+    is ActionBlock.RepeatEach -> "For Each"
+    is ActionBlock.RunWorkflow -> "Sub-relay"
+    is ActionBlock.ShareContent -> "Share"
+    else -> block.javaClass.simpleName.replace(Regex("([a-z])([A-Z])"), "$1 $2")
 }
