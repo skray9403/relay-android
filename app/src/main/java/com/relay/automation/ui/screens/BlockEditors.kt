@@ -1,19 +1,76 @@
 package com.relay.automation.ui.screens
 
+import android.app.Activity
+import android.content.ComponentName
+import android.content.Intent
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.relay.automation.backend.TaskerPluginHost
 import com.relay.automation.model.ActionBlock
 import com.relay.automation.model.ConstraintSpec
 import com.relay.automation.model.TriggerSpec
 
 private val magicTokens = listOf("@prev", "%battery", "%time", "%wifi_ssid", "%share_input", "%clipboard")
+
+fun actionCatalog(): List<Pair<String, ActionBlock>> = listOf(
+    "P1: If / Else Branch" to ActionBlock.IfBranch(),
+    "P1: Repeat Loop" to ActionBlock.RepeatCount(),
+    "P1: Set Variable (%var)" to ActionBlock.SetVariable(),
+    "P1: Set Ringer -> Vibrate" to ActionBlock.SetRingerMode(mode = "VIBRATE"),
+    "P1: Set DND -> Priority" to ActionBlock.SetDnd(mode = "PRIORITY"),
+    "P1: Set Volume" to ActionBlock.SetVolume(stream = "MEDIA", percent = 50),
+    "P1: Set Brightness" to ActionBlock.SetBrightness(percent = 50),
+    "P1: Toggle Flashlight" to ActionBlock.ToggleFlashlight(state = "TOGGLE"),
+    "P1: Media Play/Pause" to ActionBlock.MediaControl(command = "PLAY_PAUSE"),
+    "P1: Vibrate" to ActionBlock.Vibrate(durationMs = 200L),
+    "P1: Speak Text (TTS)" to ActionBlock.SpeakText(),
+    "P1: HTTP Request" to ActionBlock.HttpRequest(),
+    "P1: JSON Extract" to ActionBlock.JsonExtract(),
+    "P1: Text Transform" to ActionBlock.TextTransform(operation = "UPPER"),
+    "P1: Math Calculate" to ActionBlock.MathEval(),
+    "P1: Clipboard Copy/Read" to ActionBlock.ClipboardAction(write = true),
+    "P1: Ask for Input" to ActionBlock.AskInput(),
+    "P1: Choose from Menu" to ActionBlock.ChooseMenu(),
+    "P1: Launch App" to ActionBlock.LaunchApp(),
+    "P1: Open URL" to ActionBlock.OpenUrl(),
+    "P1: Show Notification" to ActionBlock.ShowNotification(),
+    "P1: Show Toast" to ActionBlock.ShowToast(),
+    "P1: Send Broadcast Intent" to ActionBlock.SendIntent(),
+    "P1: Wait / Delay" to ActionBlock.WaitDelay(),
+    "P1: Stop Workflow" to ActionBlock.StopWorkflow(),
+    "P2: UI Tap / Click Text" to ActionBlock.UiTap(),
+    "P2: UI Read Screen Text" to ActionBlock.UiReadText(),
+    "P2: UI Global Action" to ActionBlock.UiGlobalAction(action = "SCREENSHOT"),
+    "P2: Notification Dismiss / Reply" to ActionBlock.NotificationAction(dismiss = true),
+    "P2: Shizuku Toggle Radio" to ActionBlock.ShizukuToggleRadio(target = "MOBILE_DATA", enable = true),
+    "P2: Shizuku Shell Command" to ActionBlock.ShizukuShell(),
+    "P3: Run JavaScript (Rhino)" to ActionBlock.RunJavaScript(),
+    "P3: Show Floating Overlay Scene" to ActionBlock.ShowOverlayScene(),
+    "P3: Fire Tasker/Locale Plugin" to ActionBlock.TaskerPlugin(),
+    "P3: Root Shell (su -c)" to ActionBlock.RootShell()
+)
 
 @Composable
 private fun MagicTokenRow(onInsert: (String) -> Unit) {
@@ -68,7 +125,10 @@ fun TriggerEditorDialog(
     onDismiss: () -> Unit,
     onSave: (TriggerSpec) -> Unit
 ) {
+    val context = LocalContext.current
     var current by remember(initial) { mutableStateOf(initial) }
+    var showAppPicker by remember { mutableStateOf(false) }
+    var showBtPicker by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -87,6 +147,17 @@ fun TriggerEditorDialog(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        OutlinedButton(
+                            onClick = {
+                                val ssid = readCurrentWifiSsid(context)
+                                if (ssid != null) {
+                                    current = t.copy(ssidFilter = ssid)
+                                } else {
+                                    Toast.makeText(context, "Connect to Wi-Fi & grant Location to read SSID", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Use Current Wi-Fi SSID") }
                         ToggleRow("Trigger on Connect (off = Disconnect)", t.onConnect) {
                             current = t.copy(onConnect = it)
                         }
@@ -99,6 +170,10 @@ fun TriggerEditorDialog(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        OutlinedButton(
+                            onClick = { showBtPicker = true },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Pick Paired Bluetooth Device") }
                         ToggleRow("Trigger on Connect (off = Disconnect)", t.onConnect) {
                             current = t.copy(onConnect = it)
                         }
@@ -157,6 +232,19 @@ fun TriggerEditorDialog(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        OutlinedButton(
+                            onClick = {
+                                val loc = readLastKnownLocation(context)
+                                if (loc != null) {
+                                    latStr = "%.5f".format(loc.first)
+                                    lonStr = "%.5f".format(loc.second)
+                                    current = t.copy(latitude = loc.first, longitude = loc.second)
+                                } else {
+                                    Toast.makeText(context, "Location unavailable — grant Location permission", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Use Current Location") }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
                                 value = latStr,
@@ -193,6 +281,12 @@ fun TriggerEditorDialog(
                             current = t.copy(onEnter = it)
                         }
                     }
+                    is TriggerSpec.QuickTile -> {
+                        Text("Quick Settings Tile Slot", style = MaterialTheme.typography.labelMedium)
+                        OptionChipsRow(listOf("1", "2", "3"), t.tileSlot.toString()) { slotStr ->
+                            current = t.copy(tileSlot = slotStr.toIntOrNull() ?: 1)
+                        }
+                    }
                     is TriggerSpec.ShareSheet -> {
                         OutlinedTextField(
                             value = t.mimeFilter,
@@ -211,6 +305,26 @@ fun TriggerEditorDialog(
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
+                    is TriggerSpec.Webhook -> {
+                        val ip = remember { readLocalWifiIp(context) }
+                        OutlinedTextField(
+                            value = t.slug,
+                            onValueChange = { current = t.copy(slug = it) },
+                            label = { Text("Webhook Slug") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text("Endpoint: http://$ip:8765/run/${t.slug}", style = MaterialTheme.typography.labelSmall)
+                    }
+                    is TriggerSpec.NfcTag -> {
+                        OutlinedTextField(
+                            value = t.tagId,
+                            onValueChange = { current = t.copy(tagId = it.uppercase()) },
+                            label = { Text("Tag Hex UID (blank = any NFC tag)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                     is TriggerSpec.AppLaunched -> {
                         OutlinedTextField(
                             value = t.packageName,
@@ -219,6 +333,10 @@ fun TriggerEditorDialog(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        OutlinedButton(
+                            onClick = { showAppPicker = true },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Pick Installed App") }
                     }
                     is TriggerSpec.NotificationReceived -> {
                         OutlinedTextField(
@@ -228,6 +346,10 @@ fun TriggerEditorDialog(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        OutlinedButton(
+                            onClick = { showAppPicker = true },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Pick App to Filter") }
                         OutlinedTextField(
                             value = t.textContains,
                             onValueChange = { current = t.copy(textContains = it) },
@@ -252,6 +374,27 @@ fun TriggerEditorDialog(
         confirmButton = { Button(onClick = { onSave(current) }) { Text("Apply") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
+
+    if (showAppPicker) {
+        AppPickerDialog(onDismiss = { showAppPicker = false }) { app ->
+            current = when (val t = current) {
+                is TriggerSpec.AppLaunched -> t.copy(packageName = app.packageName)
+                is TriggerSpec.NotificationReceived -> t.copy(packageFilter = app.packageName)
+                else -> t
+            }
+            showAppPicker = false
+        }
+    }
+
+    if (showBtPicker) {
+        BluetoothPickerDialog(onDismiss = { showBtPicker = false }) { devName ->
+            val t = current
+            if (t is TriggerSpec.BluetoothDevice) {
+                current = t.copy(deviceNameFilter = devName)
+            }
+            showBtPicker = false
+        }
+    }
 }
 
 @Composable
@@ -348,12 +491,155 @@ fun ConstraintEditorDialog(
 }
 
 @Composable
+private fun NestedActionListSection(
+    title: String,
+    blocks: List<ActionBlock>,
+    onUpdate: (List<ActionBlock>) -> Unit
+) {
+    var showAddPicker by remember { mutableStateOf(false) }
+    var editingIdx by remember { mutableStateOf<Int?>(null) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            FilledTonalButton(
+                onClick = { showAddPicker = true },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Add", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+        if (blocks.isEmpty()) {
+            Text("No blocks yet", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            blocks.forEachIndexed { idx, blk ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth().clickable { editingIdx = idx }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "${idx + 1}. ${blk.label}",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (idx > 0) {
+                            IconButton(
+                                onClick = {
+                                    val list = blocks.toMutableList()
+                                    val item = list.removeAt(idx)
+                                    list.add(idx - 1, item)
+                                    onUpdate(list)
+                                },
+                                modifier = Modifier.size(28.dp)
+                            ) { Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Up", modifier = Modifier.size(16.dp)) }
+                        }
+                        if (idx < blocks.lastIndex) {
+                            IconButton(
+                                onClick = {
+                                    val list = blocks.toMutableList()
+                                    val item = list.removeAt(idx)
+                                    list.add(idx + 1, item)
+                                    onUpdate(list)
+                                },
+                                modifier = Modifier.size(28.dp)
+                            ) { Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Down", modifier = Modifier.size(16.dp)) }
+                        }
+                        IconButton(
+                            onClick = { onUpdate(blocks.toMutableList().apply { removeAt(idx) }) },
+                            modifier = Modifier.size(28.dp)
+                        ) { Icon(Icons.Rounded.Delete, contentDescription = "Remove", modifier = Modifier.size(16.dp)) }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAddPicker) {
+        val options = actionCatalog()
+        AlertDialog(
+            onDismissRequest = { showAddPicker = false },
+            title = { Text("Add Nested Action") },
+            text = {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    itemsIndexed(options) { _, pair ->
+                        FilledTonalButton(
+                            onClick = {
+                                val newIdx = blocks.size
+                                onUpdate(blocks + pair.second)
+                                showAddPicker = false
+                                editingIdx = newIdx
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(pair.first) }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { showAddPicker = false }) { Text("Close") } }
+        )
+    }
+
+    editingIdx?.let { idx ->
+        blocks.getOrNull(idx)?.let { blk ->
+            ActionEditorDialog(
+                initial = blk,
+                onDismiss = { editingIdx = null },
+                onSave = { updated ->
+                    onUpdate(blocks.toMutableList().apply { set(idx, updated) })
+                    editingIdx = null
+                }
+            )
+        }
+    }
+}
+
+@Composable
 fun ActionEditorDialog(
     initial: ActionBlock,
     onDismiss: () -> Unit,
     onSave: (ActionBlock) -> Unit
 ) {
+    val context = LocalContext.current
     var current by remember(initial) { mutableStateOf(initial) }
+    var showAppPicker by remember { mutableStateOf(false) }
+    var showPluginPicker by remember { mutableStateOf(false) }
+
+    val pluginConfigLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (res.resultCode == Activity.RESULT_OK && res.data != null) {
+            val data = res.data!!
+            val blurb = data.getStringExtra(TaskerPluginHost.EXTRA_STRING_BLURB).orEmpty()
+            @Suppress("DEPRECATION")
+            val bundle: Bundle? = data.getBundleExtra(TaskerPluginHost.EXTRA_BUNDLE)
+            val extrasMap = mutableMapOf<String, String>()
+            bundle?.keySet()?.forEach { k ->
+                @Suppress("DEPRECATION")
+                bundle.get(k)?.let { v -> extrasMap[k] = v.toString() }
+            }
+            val cur = current
+            if (cur is ActionBlock.TaskerPlugin) {
+                current = cur.copy(
+                    blurb = blurb.ifBlank { cur.blurb },
+                    extras = extrasMap
+                )
+            }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -364,6 +650,28 @@ fun ActionEditorDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 when (val a = current) {
+                    is ActionBlock.IfBranch -> {
+                        OutlinedTextField(value = a.leftExpr, onValueChange = { current = a.copy(leftExpr = it) }, label = { Text("Left Expression") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        MagicTokenRow { tok -> current = a.copy(leftExpr = a.leftExpr + tok) }
+                        OptionChipsRow(listOf("equals", "not_equals", "contains", "regex", "gt", "lt"), a.operator) { current = a.copy(operator = it) }
+                        OutlinedTextField(value = a.rightExpr, onValueChange = { current = a.copy(rightExpr = it) }, label = { Text("Right Expression") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        HorizontalDivider()
+                        NestedActionListSection("Then Branch (${a.thenBlocks.size})", a.thenBlocks) { updated ->
+                            current = a.copy(thenBlocks = updated)
+                        }
+                        HorizontalDivider()
+                        NestedActionListSection("Else Branch (${a.elseBlocks.size})", a.elseBlocks) { updated ->
+                            current = a.copy(elseBlocks = updated)
+                        }
+                    }
+                    is ActionBlock.RepeatCount -> {
+                        OutlinedTextField(value = a.countExpr, onValueChange = { current = a.copy(countExpr = it) }, label = { Text("Repeat Count") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        MagicTokenRow { tok -> current = a.copy(countExpr = a.countExpr + tok) }
+                        HorizontalDivider()
+                        NestedActionListSection("Loop Body (${a.body.size})", a.body) { updated ->
+                            current = a.copy(body = updated)
+                        }
+                    }
                     is ActionBlock.SetVariable -> {
                         OutlinedTextField(value = a.name, onValueChange = { current = a.copy(name = it) }, label = { Text("Variable Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(value = a.valueExpr, onValueChange = { current = a.copy(valueExpr = it) }, label = { Text("Value Expression") }, modifier = Modifier.fillMaxWidth())
@@ -444,6 +752,9 @@ fun ActionEditorDialog(
                     }
                     is ActionBlock.LaunchApp -> {
                         OutlinedTextField(value = a.packageName, onValueChange = { current = a.copy(packageName = it) }, label = { Text("App Package Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedButton(onClick = { showAppPicker = true }, modifier = Modifier.fillMaxWidth()) {
+                            Text("Pick Installed App")
+                        }
                     }
                     is ActionBlock.OpenUrl -> {
                         OutlinedTextField(value = a.urlExpr, onValueChange = { current = a.copy(urlExpr = it) }, label = { Text("URL / Deep Link") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -492,8 +803,27 @@ fun ActionEditorDialog(
                         ToggleRow("Enable", a.enable) { current = a.copy(enable = it) }
                     }
                     is ActionBlock.TaskerPlugin -> {
+                        OutlinedButton(onClick = { showPluginPicker = true }, modifier = Modifier.fillMaxWidth()) {
+                            Text("Pick Installed Plugin")
+                        }
+                        if (a.pluginPackage.isNotBlank()) {
+                            FilledTonalButton(
+                                onClick = {
+                                    val intent = Intent(TaskerPluginHost.ACTION_EDIT_SETTING).apply {
+                                        if (a.pluginClass.isNotBlank()) {
+                                            component = ComponentName(a.pluginPackage, a.pluginClass)
+                                        } else {
+                                            setPackage(a.pluginPackage)
+                                        }
+                                    }
+                                    runCatching { pluginConfigLauncher.launch(intent) }
+                                        .onFailure { Toast.makeText(context, "Could not launch plugin UI", Toast.LENGTH_SHORT).show() }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("Configure in Plugin App") }
+                        }
                         OutlinedTextField(value = a.pluginPackage, onValueChange = { current = a.copy(pluginPackage = it) }, label = { Text("Plugin Package") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        OutlinedTextField(value = a.pluginClass, onValueChange = { current = a.copy(pluginClass = it) }, label = { Text("Plugin Receiver Class (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = a.pluginClass, onValueChange = { current = a.copy(pluginClass = it) }, label = { Text("Plugin Activity / Class") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(value = a.blurb, onValueChange = { current = a.copy(blurb = it) }, label = { Text("Label / Blurb") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     }
                     is ActionBlock.RunJavaScript -> {
@@ -515,4 +845,28 @@ fun ActionEditorDialog(
         confirmButton = { Button(onClick = { onSave(current) }) { Text("Apply") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
+
+    if (showAppPicker) {
+        AppPickerDialog(onDismiss = { showAppPicker = false }) { app ->
+            val a = current
+            if (a is ActionBlock.LaunchApp) {
+                current = a.copy(packageName = app.packageName)
+            }
+            showAppPicker = false
+        }
+    }
+
+    if (showPluginPicker) {
+        TaskerPluginPickerDialog(onDismiss = { showPluginPicker = false }) { plugin ->
+            val a = current
+            if (a is ActionBlock.TaskerPlugin) {
+                current = a.copy(
+                    pluginPackage = plugin.packageName,
+                    pluginClass = plugin.activityClass,
+                    blurb = plugin.label
+                )
+            }
+            showPluginPicker = false
+        }
+    }
 }

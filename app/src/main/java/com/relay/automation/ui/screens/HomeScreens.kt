@@ -7,6 +7,12 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import android.widget.Toast
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.graphics.drawable.IconCompat
+import com.relay.automation.ui.MainActivity
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -97,6 +103,7 @@ fun ShortcutsScreen(
     onRun: (Workflow) -> Unit,
     onEdit: (Workflow) -> Unit
 ) {
+    val context = LocalContext.current
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(16.dp))
         Text("Shortcuts", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
@@ -134,8 +141,13 @@ fun ShortcutsScreen(
                                 onClick = { onRun(wf) },
                                 label = { Text("${wf.actions.size} actions", style = MaterialTheme.typography.labelSmall) }
                             )
-                            IconButton(onClick = { onEdit(wf) }, modifier = Modifier.size(32.dp)) {
-                                Icon(Icons.Rounded.Edit, contentDescription = "Edit shortcut", modifier = Modifier.size(18.dp))
+                            Row {
+                                IconButton(onClick = { pinWorkflowShortcut(context, wf) }, modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Rounded.PushPin, contentDescription = "Pin to Home Screen", modifier = Modifier.size(16.dp))
+                                }
+                                IconButton(onClick = { onEdit(wf) }, modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Rounded.Edit, contentDescription = "Edit shortcut", modifier = Modifier.size(18.dp))
+                                }
                             }
                         }
                         Column {
@@ -174,6 +186,8 @@ fun PowerScreen(
     var newVarVal by remember { mutableStateOf("") }
     var showImportDialog by remember { mutableStateOf(false) }
     var importText by remember { mutableStateOf("") }
+    var expandedLogIds by remember { mutableStateOf(setOf<String>()) }
+    val localIp = remember { readLocalWifiIp(context) }
 
     val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     val hasDnd = nm.isNotificationPolicyAccessGranted
@@ -216,7 +230,7 @@ fun PowerScreen(
                         context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
                     }
                     Text(
-                        "Discovered Tasker/Locale Plugins on device: ${plugins.size}",
+                        "Webhook Server: http://$localIp:8765/run/<id_or_slug> • Plugins: ${plugins.size}",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -274,13 +288,42 @@ fun PowerScreen(
             val timeStr = remember(log.timestampMs) {
                 SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(log.timestampMs))
             }
-            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
-                Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+            val expanded = log.id in expandedLogIds
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth().clickable {
+                    expandedLogIds = if (expanded) expandedLogIds - log.id else expandedLogIds + log.id
+                }
+            ) {
+                Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                         Text("${if (log.success) "✓" else "✕"} ${log.workflowName}", fontWeight = FontWeight.SemiBold)
                         Text(timeStr, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Text("${log.triggerSource} • ${log.summary}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (expanded && log.traces.isNotEmpty()) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        log.traces.forEachIndexed { i, tr ->
+                            Column(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                                Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        "${i + 1}. ${if (tr.success) "✓" else "✕"} ${tr.blockLabel}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text("${tr.durationMs}ms", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                if (tr.outputPreview.isNotBlank()) {
+                                    Text(tr.outputPreview, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                }
+                                if (!tr.error.isNullOrBlank()) {
+                                    Text("Error: ${tr.error}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -327,4 +370,22 @@ private fun PermissionRow(label: String, granted: Boolean, onGrant: () -> Unit) 
             }
         }
     }
+}
+
+private fun pinWorkflowShortcut(context: Context, wf: Workflow) {
+    if (!ShortcutManagerCompat.isRequestPinShortcutSupported(context)) {
+        Toast.makeText(context, "Launcher does not support pinned shortcuts", Toast.LENGTH_SHORT).show()
+        return
+    }
+    val launchIntent = Intent(context, MainActivity::class.java).apply {
+        action = Intent.ACTION_VIEW
+        data = Uri.parse("relay://run?id=${wf.id}")
+    }
+    val shortcut = ShortcutInfoCompat.Builder(context, "relay_wf_${wf.id}")
+        .setShortLabel(wf.name.take(24).ifBlank { "Relay" })
+        .setLongLabel(wf.name.ifBlank { "Relay Shortcut" })
+        .setIcon(IconCompat.createWithResource(context, android.R.drawable.ic_media_play))
+        .setIntent(launchIntent)
+        .build()
+    ShortcutManagerCompat.requestPinShortcut(context, shortcut, null)
 }

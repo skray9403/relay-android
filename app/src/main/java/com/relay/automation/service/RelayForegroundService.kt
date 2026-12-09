@@ -31,6 +31,7 @@ class RelayForegroundService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var lastTriggerMap = mutableMapOf<String, Long>()
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private val webhookServer by lazy { WebhookServer(scope) }
 
     private val systemReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -61,6 +62,7 @@ class RelayForegroundService : Service() {
         startAsForeground()
         registerReceivers()
         registerWifiCallback()
+        webhookServer.start()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
@@ -76,6 +78,7 @@ class RelayForegroundService : Service() {
                 cm.unregisterNetworkCallback(cb)
             }
         }
+        webhookServer.stop()
         scope.cancel()
     }
 

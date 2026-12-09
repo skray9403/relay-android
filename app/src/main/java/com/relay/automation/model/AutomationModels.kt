@@ -143,6 +143,22 @@ sealed class TriggerSpec {
         override val summary get() = "Deep Link (relay://run?id=$slug)"
     }
 
+    @Serializable @SerialName("webhook")
+    data class Webhook(
+        override val id: String = UUID.randomUUID().toString(),
+        val slug: String = "hook"
+    ) : TriggerSpec() {
+        override val summary get() = "HTTP Webhook (:8765/run/$slug)"
+    }
+
+    @Serializable @SerialName("nfc_tag")
+    data class NfcTag(
+        override val id: String = UUID.randomUUID().toString(),
+        val tagId: String = ""
+    ) : TriggerSpec() {
+        override val summary get() = "NFC Tag${if (tagId.isNotBlank()) " ($tagId)" else " (Any)"}"
+    }
+
     // --- Phase 2: Accessibility & Notification Listener ---
     @Serializable @SerialName("app_launched")
     data class AppLaunched(

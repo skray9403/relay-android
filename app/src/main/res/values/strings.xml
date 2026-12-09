@@ -1,6 +1,8 @@
 <resources>
     <string name="app_name">Relay</string>
     <string name="qs_tile_label">Relay Shortcut</string>
+    <string name="qs_tile_label_2">Relay Tile #2</string>
+    <string name="qs_tile_label_3">Relay Tile #3</string>
     <string name="widget_label">Relay Quick Run</string>
     <string name="accessibility_service_label">Relay UI Automation</string>
     <string name="accessibility_service_desc">Enables UI tap, swipe, screen text reading, and app-launch triggers for your local Relay automations.</string>

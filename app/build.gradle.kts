@@ -19,9 +19,18 @@ android {
         applicationId = "com.relay.automation"
         minSdk = 29
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0.0-p123"
+        versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 10
+        versionName = "1.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("relay-debug.jks")
+            storePassword = "relaydebug"
+            keyAlias = "relaydebug"
+            keyPassword = "relaydebug"
+        }
     }
 
     buildTypes {
@@ -35,6 +44,7 @@ android {
         }
         debug {
             applicationIdSuffix = ".debug"
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 

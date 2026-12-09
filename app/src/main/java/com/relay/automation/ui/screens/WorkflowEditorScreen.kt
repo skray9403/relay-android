@@ -195,7 +195,9 @@ fun WorkflowEditorScreen(
         val options: List<Pair<String, TriggerSpec>> = listOf(
             "Manual / Widget" to TriggerSpec.Manual(),
             "Share Sheet (Text/URL/File)" to TriggerSpec.ShareSheet(),
-            "Quick Settings Tile" to TriggerSpec.QuickTile(),
+            "Quick Settings Tile (#1–#3)" to TriggerSpec.QuickTile(),
+            "HTTP Webhook (:8765/run/...)" to TriggerSpec.Webhook(),
+            "NFC Tag Scan" to TriggerSpec.NfcTag(),
             "Daily Time Schedule (AlarmManager)" to TriggerSpec.TimeSchedule(hour = 22, minute = 0),
             "Geofence Location (Enter/Exit)" to TriggerSpec.Geofence(label = "Home"),
             "Wi-Fi Connected (Any/SSID)" to TriggerSpec.WifiState(onConnect = true),
@@ -232,40 +234,7 @@ fun WorkflowEditorScreen(
     }
 
     showActionPickerForExit?.let { isExit ->
-        val options: List<Pair<String, ActionBlock>> = listOf(
-            "P1: Set Variable (%var)" to ActionBlock.SetVariable(),
-            "P1: Set Ringer -> Vibrate" to ActionBlock.SetRingerMode(mode = "VIBRATE"),
-            "P1: Set DND -> Priority" to ActionBlock.SetDnd(mode = "PRIORITY"),
-            "P1: Set Volume" to ActionBlock.SetVolume(stream = "MEDIA", percent = 50),
-            "P1: Set Brightness" to ActionBlock.SetBrightness(percent = 50),
-            "P1: Toggle Flashlight" to ActionBlock.ToggleFlashlight(state = "TOGGLE"),
-            "P1: Media Play/Pause" to ActionBlock.MediaControl(command = "PLAY_PAUSE"),
-            "P1: Vibrate" to ActionBlock.Vibrate(durationMs = 200L),
-            "P1: Speak Text (TTS)" to ActionBlock.SpeakText(),
-            "P1: HTTP Request" to ActionBlock.HttpRequest(),
-            "P1: JSON Extract" to ActionBlock.JsonExtract(),
-            "P1: Text Transform" to ActionBlock.TextTransform(operation = "UPPER"),
-            "P1: Math Calculate" to ActionBlock.MathEval(),
-            "P1: Clipboard Copy/Read" to ActionBlock.ClipboardAction(write = true),
-            "P1: Ask for Input" to ActionBlock.AskInput(),
-            "P1: Choose from Menu" to ActionBlock.ChooseMenu(),
-            "P1: Launch App" to ActionBlock.LaunchApp(),
-            "P1: Open URL" to ActionBlock.OpenUrl(),
-            "P1: Show Notification" to ActionBlock.ShowNotification(),
-            "P1: Show Toast" to ActionBlock.ShowToast(),
-            "P1: Send Broadcast Intent" to ActionBlock.SendIntent(),
-            "P1: Wait / Delay" to ActionBlock.WaitDelay(),
-            "P2: UI Tap / Click Text" to ActionBlock.UiTap(),
-            "P2: UI Read Screen Text" to ActionBlock.UiReadText(),
-            "P2: UI Global Action" to ActionBlock.UiGlobalAction(action = "SCREENSHOT"),
-            "P2: Notification Dismiss / Reply" to ActionBlock.NotificationAction(dismiss = true),
-            "P2: Shizuku Toggle Radio" to ActionBlock.ShizukuToggleRadio(target = "MOBILE_DATA", enable = true),
-            "P2: Shizuku Shell Command" to ActionBlock.ShizukuShell(),
-            "P3: Run JavaScript (Rhino)" to ActionBlock.RunJavaScript(),
-            "P3: Show Floating Overlay Scene" to ActionBlock.ShowOverlayScene(),
-            "P3: Fire Tasker/Locale Plugin" to ActionBlock.TaskerPlugin(),
-            "P3: Root Shell (su -c)" to ActionBlock.RootShell()
-        )
+        val options = actionCatalog()
         PickerDialog(
             title = if (isExit) "Add Exit Action" else "Add Action Block",
             items = options.map { it.first },

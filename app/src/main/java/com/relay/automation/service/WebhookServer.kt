@@ -1,0 +1,125 @@
+package com.relay.automation.service
+
+import android.net.Uri
+import com.relay.automation.RelayApplication
+import com.relay.automation.model.TriggerSpec
+import com.relay.automation.model.TypedValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.ServerSocket
+import java.net.Socket
+
+class WebhookServer(private val scope: CoroutineScope, private val port: Int = 8765) {
+    private var serverSocket: ServerSocket? = null
+    private var serverJob: Job? = null
+
+    fun start() {
+        if (serverJob?.isActive == true) return
+        serverJob = scope.launch(Dispatchers.IO) {
+            runCatching {
+                val ss = ServerSocket().apply {
+                    reuseAddress = true
+                    bind(java.net.InetSocketAddress(port))
+                }
+                serverSocket = ss
+                while (isActive && !ss.isClosed) {
+                    val client = runCatching { ss.accept() }.getOrNull() ?: break
+                    launch(Dispatchers.IO) { handleClient(client) }
+                }
+            }
+        }
+    }
+
+    fun stop() {
+        runCatching { serverSocket?.close() }
+        serverSocket = null
+        serverJob?.cancel()
+        serverJob = null
+    }
+
+    private suspend fun handleClient(socket: Socket) {
+        socket.use { s ->
+            val reader = BufferedReader(InputStreamReader(s.getInputStream()))
+            val requestLine = reader.readLine() ?: return
+            val parts = requestLine.split(" ")
+            val method = parts.getOrNull(0) ?: "GET"
+            val rawPath = parts.getOrNull(1) ?: "/"
+
+            var contentLength = 0
+            while (true) {
+                val line = reader.readLine() ?: break
+                if (line.isEmpty()) break
+                if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                    contentLength = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                }
+            }
+
+            val body = if (contentLength > 0) {
+                val buf = CharArray(contentLength.coerceAtMost(65536))
+                val read = reader.read(buf, 0, buf.size)
+                if (read > 0) String(buf, 0, read) else ""
+            } else ""
+
+            val uri = Uri.parse("http://localhost$rawPath")
+            val pathSegments = uri.pathSegments
+            if (pathSegments.size >= 2 && pathSegments[0] == "run") {
+                val target = pathSegments[1]
+                val queryInput = uri.getQueryParameter("input").orEmpty()
+                val inputStr = body.ifBlank { queryInput }
+                val app = RelayApplication.instance
+                val wf = app.repository.workflows.value.firstOrNull { wf ->
+                    wf.enabled && (
+                        wf.id == target ||
+                            wf.triggers.any {
+                                (it is TriggerSpec.Webhook && it.slug.equals(target, ignoreCase = true)) ||
+                                    (it is TriggerSpec.DeepLink && it.slug.equals(target, ignoreCase = true))
+                            }
+                        )
+                }
+
+                if (wf == null) {
+                    writeResponse(s, 404, JSONObject().put("error", "Workflow not found").put("target", target).toString())
+                } else {
+                    val log = app.runner.run(
+                        wf,
+                        "HTTP Webhook ($method)",
+                        if (inputStr.isBlank()) TypedValue.Empty else TypedValue.Text(inputStr)
+                    )
+                    val resp = JSONObject()
+                        .put("status", "triggered")
+                        .put("workflow", wf.name)
+                        .put("success", log.success)
+                        .put("summary", log.summary)
+                        .toString()
+                    writeResponse(s, 200, resp)
+                }
+            } else {
+                val info = JSONObject()
+                    .put("service", "Relay Webhook Server")
+                    .put("usage", "GET or POST /run/<workflowId_or_slug>?input=...")
+                    .toString()
+                writeResponse(s, 200, info)
+            }
+        }
+    }
+
+    private fun writeResponse(socket: Socket, code: Int, jsonBody: String) {
+        val statusText = if (code == 200) "OK" else "Not Found"
+        val bytes = jsonBody.toByteArray(Charsets.UTF_8)
+        val headers = "HTTP/1.1 $code $statusText\r\n" +
+            "Content-Type: application/json; charset=utf-8\r\n" +
+            "Content-Length: ${bytes.size}\r\n" +
+            "Connection: close\r\n\r\n"
+        socket.getOutputStream().apply {
+            write(headers.toByteArray(Charsets.UTF_8))
+            write(bytes)
+            flush()
+        }
+    }
+}
