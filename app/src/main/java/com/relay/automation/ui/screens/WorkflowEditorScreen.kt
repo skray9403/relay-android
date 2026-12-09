@@ -78,6 +78,8 @@ fun WorkflowEditorScreen(
 
     // Step Debugger state
     var debugSnapshot by remember { mutableStateOf<DebugStepSnapshot?>(null) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
     var debugGate by remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
     var debugJob by remember { mutableStateOf<Job?>(null) }
 
@@ -165,21 +167,52 @@ fun WorkflowEditorScreen(
                                 )
                             }
                         }
-                        IconButton(onClick = { startStepDebug() }, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Rounded.BugReport, contentDescription = "Step debugger")
-                        }
-                        IconButton(onClick = { onShare(wf) }, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Rounded.Share, contentDescription = "Share .relay JSON")
-                        }
-                        IconButton(onClick = { onDelete(wf.id) }, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Rounded.Delete, contentDescription = "Delete relay")
-                        }
                         Button(
                             onClick = { onSave(wf) },
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                             shape = CircleShape
                         ) {
                             Text("Save")
+                        }
+                        Box {
+                            IconButton(onClick = { showOverflowMenu = true }, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.Rounded.MoreVert, contentDescription = "More actions")
+                            }
+                            DropdownMenu(
+                                expanded = showOverflowMenu,
+                                onDismissRequest = { showOverflowMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Step debugger") },
+                                    leadingIcon = { Icon(Icons.Rounded.BugReport, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        startStepDebug()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Share .relay JSON") },
+                                    leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onShare(wf)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Delete relay", color = MaterialTheme.colorScheme.error) },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Rounded.Delete,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showDeleteConfirm = true
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -559,6 +592,27 @@ fun WorkflowEditorScreen(
     }
 
     // Step Debugger modal
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("Delete relay?") },
+            text = { Text("Remove \"${wf.name.ifBlank { "Untitled relay" }}\" permanently? This cannot be undone.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDelete(wf.id)
+                    }
+                ) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") }
+            }
+        )
+    }
+
     debugSnapshot?.let { snap ->
         StepDebuggerDialog(
             snapshot = snap,
@@ -846,7 +900,7 @@ private fun SignalSpineActionCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "Phase ${block.phase} · ${if (expanded) "Tap to collapse" else "Tap to expand"}",
+                        text = "${actionCategoryLabel(block)} · ${if (expanded) "Tap to collapse" else "Tap to expand"}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1106,7 +1160,7 @@ private fun StepDebuggerDialog(
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            if (isReady) "Next step #${snapshot.stepNumber} (Phase ${snapshot.blockPhase})" else "Session summary",
+                            if (isReady) "Next step #${snapshot.stepNumber}" else "Session summary",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
@@ -1194,4 +1248,36 @@ private fun StepDebuggerDialog(
             }
         }
     )
+}
+
+private fun actionCategoryLabel(block: ActionBlock): String = when (block) {
+    is ActionBlock.IfBranch,
+    is ActionBlock.RepeatCount,
+    is ActionBlock.RepeatEach,
+    is ActionBlock.WaitDelay,
+    is ActionBlock.StopWorkflow,
+    is ActionBlock.RunWorkflow -> "Control flow"
+    is ActionBlock.HttpRequest,
+    is ActionBlock.JsonExtract,
+    is ActionBlock.OpenUrl -> "Network & JSON"
+    is ActionBlock.TermuxCommand,
+    is ActionBlock.RunTaskerTask,
+    is ActionBlock.MacroDroidTrigger,
+    is ActionBlock.TaskerPlugin,
+    is ActionBlock.SendIntent -> "Bridges"
+    is ActionBlock.UiTap,
+    is ActionBlock.UiReadText,
+    is ActionBlock.UiGlobalAction,
+    is ActionBlock.NotificationAction,
+    is ActionBlock.ShowOverlayScene -> "Assisted UI"
+    is ActionBlock.ShizukuToggleRadio,
+    is ActionBlock.ShizukuShell,
+    is ActionBlock.RootShell -> "Privileged"
+    is ActionBlock.SetVariable,
+    is ActionBlock.TextTransform,
+    is ActionBlock.RegexMatch,
+    is ActionBlock.MathEval,
+    is ActionBlock.RunJavaScript,
+    is ActionBlock.DateMath -> "Data & variables"
+    else -> "Device"
 }
