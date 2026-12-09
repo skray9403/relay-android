@@ -1275,7 +1275,6 @@ private fun actionCategoryLabel(block: ActionBlock): String = when (block) {
     is ActionBlock.RootShell -> "Privileged"
     is ActionBlock.SetVariable,
     is ActionBlock.TextTransform,
-    is ActionBlock.RegexMatch,
     is ActionBlock.MathEval,
     is ActionBlock.RunJavaScript,
     is ActionBlock.DateMath -> "Data & variables"

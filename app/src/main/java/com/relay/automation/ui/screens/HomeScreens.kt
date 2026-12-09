@@ -1622,7 +1622,7 @@ private fun shortBlockName(block: ActionBlock): String = when (block) {
     is ActionBlock.AskInput -> "Ask Input"
     is ActionBlock.ChooseMenu -> "Choose Menu"
     is ActionBlock.DateMath -> "Date"
-    is ActionBlock.DeviceDetails -> "Device Info"
+    is ActionBlock.GetDeviceDetails -> "Device Info"
     is ActionBlock.SetVariable -> "Set %var"
     is ActionBlock.GetLocation -> "Location"
     is ActionBlock.CalendarAction -> "Calendar"
@@ -1636,11 +1636,10 @@ private fun shortBlockName(block: ActionBlock): String = when (block) {
     is ActionBlock.SetVolume -> "Volume"
     is ActionBlock.RunJavaScript -> "JavaScript"
     is ActionBlock.TextTransform -> "Transform"
-    is ActionBlock.RegexMatch -> "Regex"
     is ActionBlock.IfBranch -> "If / Else"
     is ActionBlock.RepeatCount -> "Repeat"
     is ActionBlock.RepeatEach -> "For Each"
     is ActionBlock.RunWorkflow -> "Sub-relay"
-    is ActionBlock.ShareContent -> "Share"
+    is ActionBlock.ShareOutput -> "Share"
     else -> block.javaClass.simpleName.replace(Regex("([a-z])([A-Z])"), "$1 $2")
 }
