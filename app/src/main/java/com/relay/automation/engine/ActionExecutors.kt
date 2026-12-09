@@ -512,7 +512,7 @@ class ActionExecutors(
                 inQuotes -> {
                     if (ch == quoteChar) inQuotes = false else cur.append(ch)
                 }
-                ch == '"' || ch == ''' -> {
+                ch == '"' || ch == '\'' -> {
                     inQuotes = true
                     quoteChar = ch
                 }
