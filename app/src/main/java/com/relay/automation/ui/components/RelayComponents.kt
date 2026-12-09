@@ -180,7 +180,7 @@ fun <T> RelayFloatingBottomBar(
                         ) {
                             Icon(
                                 imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
-                                contentDescription = item.label,
+                                contentDescription = if (isSelected) null else item.label,
                                 tint = activeContentColor,
                                 modifier = Modifier
                                     .size(22.dp)
@@ -287,56 +287,63 @@ fun RelaySegmentedRow(
     onClick: () -> Unit = {}
 ) {
     val rowShape = position.toShape()
-    SegmentedListItem(
-        selected = selected,
+    val resolvedContainer = if (selected) {
+        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+    } else {
+        containerColor
+    }
+    Surface(
         onClick = onClick,
-        shapes = ListItemDefaults.shapes(shape = rowShape, selectedShape = rowShape),
-        colors = ListItemDefaults.colors(
-            containerColor = containerColor,
-            selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
-        ),
-        leadingContent = leading,
-        trailingContent = trailing,
-        supportingContent = if (subtitle != null || supportingExtra != null) {
-            {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (!subtitle.isNullOrBlank()) {
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    supportingExtra?.invoke()
-                }
-            }
-        } else null,
-        modifier = modifier.then(
-            if (indicatorColor != null) {
-                Modifier
-                    .clip(rowShape)
-                    .drawWithContent {
-                        drawContent()
-                        drawRect(
-                            color = indicatorColor,
-                            topLeft = Offset.Zero,
-                            size = Size(4.dp.toPx(), size.height)
-                        )
-                    }
-            } else Modifier
-        ),
-        content = {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+        shape = rowShape,
+        color = resolvedContainer,
+        modifier = modifier
+            .fillMaxWidth()
+            .then(
+                if (indicatorColor != null) {
+                    Modifier
+                        .clip(rowShape)
+                        .drawWithContent {
+                            drawContent()
+                            drawRect(
+                                color = indicatorColor,
+                                topLeft = Offset.Zero,
+                                size = Size(4.dp.toPx(), size.height)
+                            )
+                        }
+                } else Modifier
             )
-        }
-    )
+    ) {
+        ListItem(
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            leadingContent = leading,
+            trailingContent = trailing,
+            supportingContent = if (subtitle != null || supportingExtra != null) {
+                {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (!subtitle.isNullOrBlank()) {
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        supportingExtra?.invoke()
+                    }
+                }
+            } else null,
+            headlineContent = {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        )
+    }
 }
 
 @Composable

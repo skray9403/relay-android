@@ -381,7 +381,7 @@ fun RelayApp() {
                 )
                 RelaySegmentedRow(
                     title = "Automated rule",
-                    subtitle = "Triggers automatically on Wi-Fi, Bluetooth, battery, time, geofence, or notifications",
+                    subtitle = "Runs on Wi-Fi, battery, time, geofence, or notifications",
                     position = SegmentPosition.First,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     leading = {
