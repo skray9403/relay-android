@@ -1,38 +1,57 @@
 package com.relay.automation.ui
 
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.relay.automation.RelayApplication
 import com.relay.automation.engine.PromptRequest
+import com.relay.automation.model.ExecutionLog
 import com.relay.automation.model.Workflow
 import com.relay.automation.model.WorkflowKind
-import com.relay.automation.ui.screens.PowerScreen
-import com.relay.automation.ui.screens.RulesScreen
-import com.relay.automation.ui.screens.ShortcutsScreen
+import com.relay.automation.ui.components.RelayFloatingBottomBar
+import com.relay.automation.ui.components.RelayFloatingNavItem
+import com.relay.automation.ui.components.RelaySegmentedRow
+import com.relay.automation.ui.components.SegmentPosition
+import com.relay.automation.ui.screens.ConsoleScreen
+import com.relay.automation.ui.screens.GalleryScreen
+import com.relay.automation.ui.screens.RelaysScreen
 import com.relay.automation.ui.screens.WorkflowEditorScreen
 import kotlinx.coroutines.launch
 
-enum class RelayTab(val label: String) { RULES("Rules"), SHORTCUTS("Shortcuts"), POWER("Power") }
+enum class RelayTab(val label: String) {
+    RELAYS("Relays"),
+    GALLERY("Gallery"),
+    CONSOLE("Console")
+}
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RelayApp() {
     val app = remember { RelayApplication.instance }
@@ -42,146 +61,364 @@ fun RelayApp() {
     val logs by app.repository.logs.collectAsStateWithLifecycle()
     val activePrompt by app.promptBus.activePrompt.collectAsStateWithLifecycle()
 
-    var currentTab by remember { mutableStateOf(RelayTab.SHORTCUTS) }
-    var editingWorkflow by remember { mutableStateOf<Workflow?>(null) }
+    var currentTab by rememberSaveable { mutableStateOf(RelayTab.RELAYS) }
+    var editingWorkflowId by rememberSaveable { mutableStateOf<String?>(null) }
+    var draftNewWorkflow by remember { mutableStateOf<Workflow?>(null) }
+    var showCreateSheet by remember { mutableStateOf(false) }
+
     val snackbarHost = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
-    val runWorkflow: (Workflow) -> Unit = { wf ->
-        scope.launch {
-            val log = app.runner.run(wf, "Manual")
-            snackbarHost.showSnackbar(log.summary)
-        }
+    val editingWorkflow: Workflow? = remember(editingWorkflowId, draftNewWorkflow, workflows) {
+        draftNewWorkflow ?: editingWorkflowId?.let { id -> workflows.firstOrNull { it.id == id } }
     }
 
-    if (editingWorkflow != null) {
-        WorkflowEditorScreen(
-            initial = editingWorkflow!!,
-            onSave = { updated ->
-                app.repository.upsertWorkflow(updated)
-                editingWorkflow = null
-            },
-            onDelete = { id ->
-                app.repository.deleteWorkflow(id)
-                editingWorkflow = null
-            },
-            onTestRun = { wf -> runWorkflow(wf) },
-            onShare = { wf ->
-                val payload = app.repository.exportSingleWorkflowJson(wf)
-                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_SUBJECT, "${wf.name}.relay.json")
-                    putExtra(Intent.EXTRA_TEXT, payload)
-                }
-                context.startActivity(Intent.createChooser(sendIntent, "Share ${wf.name}"))
-            },
-            onBack = { editingWorkflow = null }
+    val runWorkflowSuspend: suspend (Workflow) -> ExecutionLog = { wf ->
+        val log = app.runner.run(wf, "Manual")
+        scope.launch { snackbarHost.showSnackbar(log.summary) }
+        log
+    }
+
+    val shareWorkflow: (Workflow) -> Unit = { wf ->
+        val payload = app.repository.exportSingleWorkflowJson(wf)
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "${wf.name}.relay.json")
+            putExtra(Intent.EXTRA_TEXT, payload)
+        }
+        context.startActivity(Intent.createChooser(sendIntent, "Share ${wf.name}"))
+    }
+
+    val navItems = remember {
+        listOf(
+            RelayFloatingNavItem(
+                id = RelayTab.RELAYS,
+                label = RelayTab.RELAYS.label,
+                selectedIcon = Icons.Filled.Bolt,
+                unselectedIcon = Icons.Outlined.Bolt
+            ),
+            RelayFloatingNavItem(
+                id = RelayTab.GALLERY,
+                label = RelayTab.GALLERY.label,
+                selectedIcon = Icons.Filled.AutoAwesome,
+                unselectedIcon = Icons.Outlined.AutoAwesome
+            ),
+            RelayFloatingNavItem(
+                id = RelayTab.CONSOLE,
+                label = RelayTab.CONSOLE.label,
+                selectedIcon = Icons.Filled.Tune,
+                unselectedIcon = Icons.Outlined.Tune
+            )
         )
-    } else {
-        Scaffold(
-            snackbarHost = { SnackbarHost(snackbarHost) },
-            floatingActionButton = {
-                if (currentTab != RelayTab.POWER) {
-                    FloatingActionButton(
-                        onClick = {
-                            editingWorkflow = Workflow(
-                                name = if (currentTab == RelayTab.RULES) "New Rule" else "New Shortcut",
-                                kind = if (currentTab == RelayTab.RULES) WorkflowKind.RULE else WorkflowKind.SHORTCUT
-                            )
-                        }
-                    ) {
-                        Icon(Icons.Rounded.Add, contentDescription = "Create automation")
-                    }
-                }
-            },
-            bottomBar = {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(32.dp),
-                        tonalElevation = 6.dp,
-                        shadowElevation = 4.dp
-                    ) {
-                        NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            tonalElevation = 0.dp,
-                            modifier = Modifier.height(68.dp)
-                        ) {
-                            NavigationBarItem(
-                                selected = currentTab == RelayTab.RULES,
-                                onClick = { currentTab = RelayTab.RULES },
-                                icon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
-                                label = { Text(RelayTab.RULES.label) }
-                            )
-                            NavigationBarItem(
-                                selected = currentTab == RelayTab.SHORTCUTS,
-                                onClick = { currentTab = RelayTab.SHORTCUTS },
-                                icon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) },
-                                label = { Text(RelayTab.SHORTCUTS.label) }
-                            )
-                            NavigationBarItem(
-                                selected = currentTab == RelayTab.POWER,
-                                onClick = { currentTab = RelayTab.POWER },
-                                icon = { Icon(Icons.Rounded.Bolt, contentDescription = null) },
-                                label = { Text(RelayTab.POWER.label) }
-                            )
-                        }
-                    }
-                }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isExpanded = maxWidth >= 840.dp
+
+        if (!isExpanded && editingWorkflow != null) {
+            BackHandler {
+                editingWorkflowId = null
+                draftNewWorkflow = null
             }
-        ) { padding ->
-            Box(modifier = Modifier.fillMaxSize().padding(padding)) {
-                when (currentTab) {
-                    RelayTab.RULES -> RulesScreen(
-                        workflows = workflows.filter { it.kind == WorkflowKind.RULE || it.kind == WorkflowKind.MACRO },
-                        onToggle = { id, en -> app.repository.toggleWorkflow(id, en) },
-                        onEdit = { editingWorkflow = it },
-                        onRun = runWorkflow
-                    )
-                    RelayTab.SHORTCUTS -> ShortcutsScreen(
-                        workflows = workflows,
-                        onRun = runWorkflow,
-                        onEdit = { editingWorkflow = it },
-                        onInstallTemplate = { tpl ->
-                            app.repository.upsertWorkflow(tpl)
-                            scope.launch { snackbarHost.showSnackbar("Installed template: ${tpl.name}") }
+            WorkflowEditorScreen(
+                initial = editingWorkflow,
+                onSave = { updated ->
+                    app.repository.upsertWorkflow(updated)
+                    editingWorkflowId = null
+                    draftNewWorkflow = null
+                    scope.launch { snackbarHost.showSnackbar("Saved ${updated.name}") }
+                },
+                onDelete = { id ->
+                    app.repository.deleteWorkflow(id)
+                    editingWorkflowId = null
+                    draftNewWorkflow = null
+                    scope.launch { snackbarHost.showSnackbar("Deleted relay") }
+                },
+                onTestRun = runWorkflowSuspend,
+                onShare = shareWorkflow,
+                onBack = {
+                    editingWorkflowId = null
+                    draftNewWorkflow = null
+                }
+            )
+        } else if (isExpanded) {
+            // Adaptive Expanded Layout (>= 840dp): NavigationRail + Two-Pane List-Detail
+            Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
+                Row(modifier = Modifier.fillMaxSize()) {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        header = {
+                            FloatingActionButton(
+                                onClick = { showCreateSheet = true },
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(top = 12.dp)
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = "New relay")
+                            }
                         }
-                    )
-                    RelayTab.POWER -> PowerScreen(
-                        workflows = workflows,
-                        variables = variables,
-                        logs = logs,
-                        onBindQuickTile = { slot, wfId ->
-                            app.repository.bindQuickTile(slot, wfId)
-                            scope.launch { snackbarHost.showSnackbar("Bound Quick Settings Tile #$slot") }
-                        },
-                        onSetVariable = { k, v, sec -> app.repository.setVariable(k, v, sec) },
-                        onDeleteVariable = { app.repository.deleteVariable(it) },
-                        onClearLogs = { app.repository.clearLogs() },
-                        onExportJson = { app.repository.exportBackupJson(false) },
-                        onImportJson = { raw ->
-                            val res = app.repository.importBackupJson(raw)
-                            scope.launch {
-                                snackbarHost.showSnackbar(
-                                    res.fold(
-                                        onSuccess = { "Imported $it workflow(s)" },
-                                        onFailure = { "Import failed: ${it.message}" }
+                    ) {
+                        Spacer(Modifier.height(16.dp))
+                        navItems.forEach { item ->
+                            val selected = currentTab == item.id
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { currentTab = item.id },
+                                icon = {
+                                    Icon(
+                                        if (selected) item.selectedIcon else item.unselectedIcon,
+                                        contentDescription = item.label
                                     )
+                                },
+                                label = { Text(item.label) }
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .width(if (currentTab == RelayTab.RELAYS) 380.dp else 440.dp)
+                            .fillMaxHeight()
+                    ) {
+                        when (currentTab) {
+                            RelayTab.RELAYS -> RelaysScreen(
+                                workflows = workflows,
+                                selectedWorkflowId = editingWorkflow?.id,
+                                onToggle = { id, en -> app.repository.toggleWorkflow(id, en) },
+                                onEdit = { wf ->
+                                    draftNewWorkflow = null
+                                    editingWorkflowId = wf.id
+                                },
+                                onRun = runWorkflowSuspend,
+                                onOpenGallery = { currentTab = RelayTab.GALLERY },
+                                onOpenConsole = { currentTab = RelayTab.CONSOLE },
+                                bottomContentPadding = 24.dp
+                            )
+                            RelayTab.GALLERY -> GalleryScreen(
+                                installedWorkflows = workflows,
+                                onInstallTemplate = { tpl ->
+                                    app.repository.upsertWorkflow(tpl)
+                                    scope.launch { snackbarHost.showSnackbar("Added ${tpl.name}") }
+                                },
+                                bottomContentPadding = 24.dp
+                            )
+                            RelayTab.CONSOLE -> ConsoleScreen(
+                                workflows = workflows,
+                                variables = variables,
+                                logs = logs,
+                                onBindQuickTile = { slot, wfId ->
+                                    app.repository.bindQuickTile(slot, wfId)
+                                    scope.launch { snackbarHost.showSnackbar("Bound Quick Settings Tile #$slot") }
+                                },
+                                onSetVariable = { k, v, sec -> app.repository.setVariable(k, v, sec) },
+                                onDeleteVariable = { app.repository.deleteVariable(it) },
+                                onClearLogs = { app.repository.clearLogs() },
+                                onExportJson = { app.repository.exportBackupJson(false) },
+                                onImportJson = { raw ->
+                                    val res = app.repository.importBackupJson(raw)
+                                    scope.launch {
+                                        snackbarHost.showSnackbar(
+                                            res.fold(
+                                                onSuccess = { "Imported $it relay(s)" },
+                                                onFailure = { "Import failed: ${it.message}" }
+                                            )
+                                        )
+                                    }
+                                },
+                                bottomContentPadding = 24.dp
+                            )
+                        }
+                    }
+
+                    VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                        val activeEditorWf = editingWorkflow ?: workflows.firstOrNull()
+                        if (activeEditorWf != null) {
+                            WorkflowEditorScreen(
+                                initial = activeEditorWf,
+                                onSave = { updated ->
+                                    app.repository.upsertWorkflow(updated)
+                                    draftNewWorkflow = null
+                                    editingWorkflowId = updated.id
+                                    scope.launch { snackbarHost.showSnackbar("Saved ${updated.name}") }
+                                },
+                                onDelete = { id ->
+                                    app.repository.deleteWorkflow(id)
+                                    draftNewWorkflow = null
+                                    editingWorkflowId = null
+                                    scope.launch { snackbarHost.showSnackbar("Deleted relay") }
+                                },
+                                onTestRun = runWorkflowSuspend,
+                                onShare = shareWorkflow,
+                                onBack = {
+                                    draftNewWorkflow = null
+                                    editingWorkflowId = null
+                                },
+                                showBackButton = false
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "Select a relay or create a new one",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
+                    }
+                }
+            }
+        } else {
+            // Compact Layout (< 840dp): Floating ADNS Bottom Bar + Single FAB on Relays
+            Scaffold(
+                containerColor = MaterialTheme.colorScheme.surface,
+                snackbarHost = {
+                    SnackbarHost(
+                        hostState = snackbarHost,
+                        modifier = Modifier.padding(bottom = 84.dp)
                     )
+                },
+                floatingActionButton = {
+                    if (currentTab == RelayTab.RELAYS) {
+                        ExtendedFloatingActionButton(
+                            onClick = { showCreateSheet = true },
+                            icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                            text = { Text("New relay") },
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            shape = RoundedCornerShape(20.dp)
+                        )
+                    }
+                },
+                bottomBar = {
+                    RelayFloatingBottomBar(
+                        items = navItems,
+                        selectedItem = currentTab,
+                        onItemSelected = { currentTab = it }
+                    )
+                }
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = innerPadding.calculateTopPadding())
+                ) {
+                    val bottomPad = innerPadding.calculateBottomPadding() + 88.dp
+                    when (currentTab) {
+                        RelayTab.RELAYS -> RelaysScreen(
+                            workflows = workflows,
+                            selectedWorkflowId = null,
+                            onToggle = { id, en -> app.repository.toggleWorkflow(id, en) },
+                            onEdit = { wf ->
+                                draftNewWorkflow = null
+                                editingWorkflowId = wf.id
+                            },
+                            onRun = runWorkflowSuspend,
+                            onOpenGallery = { currentTab = RelayTab.GALLERY },
+                            onOpenConsole = { currentTab = RelayTab.CONSOLE },
+                            bottomContentPadding = bottomPad
+                        )
+                        RelayTab.GALLERY -> GalleryScreen(
+                            installedWorkflows = workflows,
+                            onInstallTemplate = { tpl ->
+                                app.repository.upsertWorkflow(tpl)
+                                scope.launch { snackbarHost.showSnackbar("Added ${tpl.name}") }
+                            },
+                            bottomContentPadding = bottomPad
+                        )
+                        RelayTab.CONSOLE -> ConsoleScreen(
+                            workflows = workflows,
+                            variables = variables,
+                            logs = logs,
+                            onBindQuickTile = { slot, wfId ->
+                                app.repository.bindQuickTile(slot, wfId)
+                                scope.launch { snackbarHost.showSnackbar("Bound Quick Settings Tile #$slot") }
+                            },
+                            onSetVariable = { k, v, sec -> app.repository.setVariable(k, v, sec) },
+                            onDeleteVariable = { app.repository.deleteVariable(it) },
+                            onClearLogs = { app.repository.clearLogs() },
+                            onExportJson = { app.repository.exportBackupJson(false) },
+                            onImportJson = { raw ->
+                                val res = app.repository.importBackupJson(raw)
+                                scope.launch {
+                                    snackbarHost.showSnackbar(
+                                        res.fold(
+                                            onSuccess = { "Imported $it relay(s)" },
+                                            onFailure = { "Import failed: ${it.message}" }
+                                        )
+                                    )
+                                }
+                            },
+                            bottomContentPadding = bottomPad
+                        )
+                    }
                 }
             }
         }
     }
 
-    // Modal Host for Apple Shortcuts ChooseMenu & AskInput blocks
+    // Origin-aware "New relay" sheet
+    if (showCreateSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showCreateSheet = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    "Create a relay",
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+                RelaySegmentedRow(
+                    title = "Automated rule",
+                    subtitle = "Triggers automatically on Wi-Fi, Bluetooth, battery, time, geofence, or notifications",
+                    position = SegmentPosition.First,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    leading = {
+                        Icon(
+                            Icons.Rounded.Bolt,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    onClick = {
+                        showCreateSheet = false
+                        draftNewWorkflow = Workflow(name = "New rule", kind = WorkflowKind.RULE)
+                    }
+                )
+                RelaySegmentedRow(
+                    title = "Manual shortcut",
+                    subtitle = "One-tap action pipeline with Magic Variables, Quick Run, Share Sheet, or QS Tile",
+                    position = SegmentPosition.Last,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    leading = {
+                        Icon(
+                            Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.tertiary
+                        )
+                    },
+                    onClick = {
+                        showCreateSheet = false
+                        draftNewWorkflow = Workflow(name = "New shortcut", kind = WorkflowKind.SHORTCUT)
+                    }
+                )
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    // Modal Host for Apple Shortcuts ChooseMenu, AskInput & QuickLook blocks
     when (val req = activePrompt) {
         is PromptRequest.Menu -> {
             AlertDialog(
