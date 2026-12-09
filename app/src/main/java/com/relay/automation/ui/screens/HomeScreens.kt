@@ -1493,11 +1493,11 @@ private fun buildGalleryCatalog(): List<GalleryItem> {
                 enabled = true,
                 triggers = listOf(TriggerSpec.TimeSchedule(hour = 22, minute = 30)),
                 actions = listOf(
-                    ActionBlock.SetDnd(enabled = true),
+                    ActionBlock.SetDnd(mode = "PRIORITY"),
                     ActionBlock.SetRingerMode(mode = "SILENT")
                 ),
                 exitActions = listOf(
-                    ActionBlock.SetDnd(enabled = false),
+                    ActionBlock.SetDnd(mode = "OFF"),
                     ActionBlock.SetRingerMode(mode = "NORMAL")
                 )
             ),

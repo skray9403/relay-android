@@ -870,16 +870,16 @@ private fun SignalSpineActionCard(
             // Indented sub-spine preview for control-flow blocks
             when (block) {
                 is ActionBlock.IfBranch -> {
-                    NestedSubSpinePreview("Then", block.thenActions)
-                    if (block.elseActions.isNotEmpty()) {
-                        NestedSubSpinePreview("Else", block.elseActions)
+                    NestedSubSpinePreview("Then", block.thenBlocks)
+                    if (block.elseBlocks.isNotEmpty()) {
+                        NestedSubSpinePreview("Else", block.elseBlocks)
                     }
                 }
                 is ActionBlock.RepeatCount -> {
-                    NestedSubSpinePreview("Repeat ×${block.times}", block.bodyActions)
+                    NestedSubSpinePreview("Repeat ×${block.countExpr}", block.body)
                 }
                 is ActionBlock.RepeatEach -> {
-                    NestedSubSpinePreview("For each item", block.bodyActions)
+                    NestedSubSpinePreview("For each item", block.body)
                 }
                 else -> Unit
             }
