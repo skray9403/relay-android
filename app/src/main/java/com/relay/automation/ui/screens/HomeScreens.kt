@@ -8,6 +8,8 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
@@ -189,6 +191,37 @@ fun PowerScreen(
     var expandedLogIds by remember { mutableStateOf(setOf<String>()) }
     val localIp = remember { readLocalWifiIp(context) }
 
+    val exportFileLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(onExportJson().toByteArray(Charsets.UTF_8))
+                }
+            }.onSuccess {
+                Toast.makeText(context, "Exported .relay backup file", Toast.LENGTH_SHORT).show()
+            }.onFailure { err ->
+                Toast.makeText(context, "Export failed: ${err.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val importFileLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    ?: ""
+            }.onSuccess { raw ->
+                if (raw.isNotBlank()) onImportJson(raw)
+            }.onFailure { err ->
+                Toast.makeText(context, "Import failed: ${err.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     val hasDnd = nm.isNotificationPolicyAccessGranted
     val hasWriteSettings = Settings.System.canWrite(context)
@@ -265,13 +298,26 @@ fun PowerScreen(
         }
 
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(onClick = {
-                    val json = onExportJson()
-                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("Relay Backup JSON", json))
-                }, modifier = Modifier.weight(1f)) { Text("Copy Backup JSON") }
-                OutlinedButton(onClick = { showImportDialog = true }, modifier = Modifier.weight(1f)) { Text("Import JSON") }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(
+                        onClick = { exportFileLauncher.launch("relay-backup.relay.json") },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Export .relay File") }
+                    OutlinedButton(
+                        onClick = { importFileLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Import .relay File") }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(onClick = {
+                        val json = onExportJson()
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("Relay Backup JSON", json))
+                        Toast.makeText(context, "Backup JSON copied", Toast.LENGTH_SHORT).show()
+                    }, modifier = Modifier.weight(1f)) { Text("Copy JSON") }
+                    OutlinedButton(onClick = { showImportDialog = true }, modifier = Modifier.weight(1f)) { Text("Paste JSON") }
+                }
             }
         }
 

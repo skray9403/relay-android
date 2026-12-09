@@ -69,7 +69,10 @@ fun actionCatalog(): List<Pair<String, ActionBlock>> = listOf(
     "P3: Run JavaScript (Rhino)" to ActionBlock.RunJavaScript(),
     "P3: Show Floating Overlay Scene" to ActionBlock.ShowOverlayScene(),
     "P3: Fire Tasker/Locale Plugin" to ActionBlock.TaskerPlugin(),
-    "P3: Root Shell (su -c)" to ActionBlock.RootShell()
+    "P3: Root Shell (su -c)" to ActionBlock.RootShell(),
+    "P4: AI Prompt (Gemini / OpenAI / Ollama)" to ActionBlock.AiPrompt(),
+    "P4: Termux Run Command" to ActionBlock.TermuxCommand(),
+    "P4: Desktop Bridge (Fedora Link / Tailscale)" to ActionBlock.DesktopBridge()
 )
 
 @Composable
@@ -358,6 +361,12 @@ fun TriggerEditorDialog(
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
+                    is TriggerSpec.ScreenEvent -> {
+                        Text("Screen Event", style = MaterialTheme.typography.labelMedium)
+                        OptionChipsRow(listOf("SCREEN_ON", "SCREEN_OFF", "USER_PRESENT"), t.event) {
+                            current = t.copy(event = it)
+                        }
+                    }
                     is TriggerSpec.IntentReceived -> {
                         OutlinedTextField(
                             value = t.actionName,
@@ -366,6 +375,7 @@ fun TriggerEditorDialog(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        Text("Dynamically registered while workflow is enabled. Extras arrive as JSON in @prev.", style = MaterialTheme.typography.labelSmall)
                     }
                     else -> Text(t.summary)
                 }
@@ -837,6 +847,35 @@ fun ActionEditorDialog(
                     }
                     is ActionBlock.RootShell -> {
                         OutlinedTextField(value = a.commandExpr, onValueChange = { current = a.copy(commandExpr = it) }, label = { Text("Root Command (su -c)") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                    }
+                    is ActionBlock.AiPrompt -> {
+                        Text("AI Provider", style = MaterialTheme.typography.labelMedium)
+                        OptionChipsRow(listOf("GEMINI", "OPENAI_COMPAT"), a.provider) { prov ->
+                            val nextModel = if (prov == "GEMINI" && a.model == "gpt-4o-mini") "gemini-2.5-flash"
+                            else if (prov == "OPENAI_COMPAT" && a.model.startsWith("gemini")) "gpt-4o-mini"
+                            else a.model
+                            current = a.copy(provider = prov, model = nextModel)
+                        }
+                        OutlinedTextField(value = a.model, onValueChange = { current = a.copy(model = it) }, label = { Text("Model Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = a.apiKeyVar, onValueChange = { current = a.copy(apiKeyVar = it) }, label = { Text("API Key Variable (e.g. gemini_api_key)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = a.endpointUrl, onValueChange = { current = a.copy(endpointUrl = it) }, label = { Text("Custom Endpoint URL (optional / Ollama)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = a.systemPrompt, onValueChange = { current = a.copy(systemPrompt = it) }, label = { Text("System Prompt") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = a.promptExpr, onValueChange = { current = a.copy(promptExpr = it) }, label = { Text("User Prompt") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                        MagicTokenRow { tok -> current = a.copy(promptExpr = a.promptExpr + tok) }
+                    }
+                    is ActionBlock.TermuxCommand -> {
+                        OutlinedTextField(value = a.executablePath, onValueChange = { current = a.copy(executablePath = it) }, label = { Text("Executable Path") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = a.argumentsExpr, onValueChange = { current = a.copy(argumentsExpr = it) }, label = { Text("Arguments") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                        MagicTokenRow { tok -> current = a.copy(argumentsExpr = a.argumentsExpr + tok) }
+                        OutlinedTextField(value = a.workingDir, onValueChange = { current = a.copy(workingDir = it) }, label = { Text("Working Directory") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        ToggleRow("Run in Background", a.background) { current = a.copy(background = it) }
+                    }
+                    is ActionBlock.DesktopBridge -> {
+                        OutlinedTextField(value = a.baseUrlExpr, onValueChange = { current = a.copy(baseUrlExpr = it) }, label = { Text("Companion URL (Tailscale / LAN)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = a.tokenVar, onValueChange = { current = a.copy(tokenVar = it) }, label = { Text("Bearer Token Var (e.g. desktop_token)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = a.actionName, onValueChange = { current = a.copy(actionName = it) }, label = { Text("Action Name (e.g. notify, clipboard, cmd)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = a.payloadExpr, onValueChange = { current = a.copy(payloadExpr = it) }, label = { Text("Payload") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                        MagicTokenRow { tok -> current = a.copy(payloadExpr = a.payloadExpr + tok) }
                     }
                     else -> Text(a.label)
                 }

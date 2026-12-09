@@ -20,7 +20,7 @@ android {
         minSdk = 29
         targetSdk = 37
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 10
-        versionName = "1.1.0"
+        versionName = "1.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -31,12 +31,27 @@ android {
             keyAlias = "relaydebug"
             keyPassword = "relaydebug"
         }
+        create("release") {
+            val envPath = System.getenv("RELEASE_KEYSTORE_PATH")
+            if (!envPath.isNullOrBlank() && file(envPath).exists()) {
+                storeFile = file(envPath)
+                storePassword = System.getenv("RELEASE_STORE_PASSWORD").orEmpty()
+                keyAlias = System.getenv("RELEASE_KEY_ALIAS").orEmpty()
+                keyPassword = System.getenv("RELEASE_KEY_PASSWORD").orEmpty()
+            } else {
+                storeFile = file("relay-debug.jks")
+                storePassword = "relaydebug"
+                keyAlias = "relaydebug"
+                keyPassword = "relaydebug"
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

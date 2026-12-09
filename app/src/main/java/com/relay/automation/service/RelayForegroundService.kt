@@ -17,6 +17,7 @@ import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.relay.automation.RelayApplication
 import com.relay.automation.model.TriggerSpec
 import com.relay.automation.model.TypedValue
@@ -25,12 +26,17 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 class RelayForegroundService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var lastTriggerMap = mutableMapOf<String, Long>()
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var customIntentReceiver: BroadcastReceiver? = null
+    private var registeredCustomActions: Set<String> = emptySet()
     private val webhookServer by lazy { WebhookServer(scope) }
 
     private val systemReceiver = object : BroadcastReceiver() {
@@ -38,6 +44,9 @@ class RelayForegroundService : Service() {
             when (intent.action) {
                 Intent.ACTION_POWER_CONNECTED -> dispatchCharging(true)
                 Intent.ACTION_POWER_DISCONNECTED -> dispatchCharging(false)
+                Intent.ACTION_SCREEN_ON -> dispatchScreenEvent("SCREEN_ON")
+                Intent.ACTION_SCREEN_OFF -> dispatchScreenEvent("SCREEN_OFF")
+                Intent.ACTION_USER_PRESENT -> dispatchScreenEvent("USER_PRESENT")
                 Intent.ACTION_BATTERY_CHANGED -> {
                     val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
                     val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
@@ -62,6 +71,7 @@ class RelayForegroundService : Service() {
         startAsForeground()
         registerReceivers()
         registerWifiCallback()
+        observeDynamicIntentTriggers()
         webhookServer.start()
     }
 
@@ -72,6 +82,9 @@ class RelayForegroundService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         runCatching { unregisterReceiver(systemReceiver) }
+        customIntentReceiver?.let { runCatching { unregisterReceiver(it) } }
+        customIntentReceiver = null
+        registeredCustomActions = emptySet()
         networkCallback?.let { cb ->
             runCatching {
                 val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -107,10 +120,74 @@ class RelayForegroundService : Service() {
             addAction(Intent.ACTION_POWER_CONNECTED)
             addAction(Intent.ACTION_POWER_DISCONNECTED)
             addAction(Intent.ACTION_BATTERY_CHANGED)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
             addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
             addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
         }
-        registerReceiver(systemReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(this, systemReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+    }
+
+    private fun observeDynamicIntentTriggers() {
+        scope.launch {
+            RelayApplication.instance.repository.workflows.collectLatest { workflows ->
+                val actions = workflows
+                    .filter { it.enabled }
+                    .flatMap { it.triggers.filterIsInstance<TriggerSpec.IntentReceived>() }
+                    .map { it.actionName.trim() }
+                    .filter { it.isNotBlank() }
+                    .toSet()
+                if (actions != registeredCustomActions) {
+                    updateCustomIntentReceiver(actions)
+                }
+            }
+        }
+    }
+
+    @Synchronized
+    private fun updateCustomIntentReceiver(actions: Set<String>) {
+        customIntentReceiver?.let { runCatching { unregisterReceiver(it) } }
+        customIntentReceiver = null
+        registeredCustomActions = actions
+        if (actions.isEmpty()) return
+
+        val filter = IntentFilter().apply {
+            actions.forEach { addAction(it) }
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                val action = intent.action ?: return
+                if (!debounce("intent_$action", 500L)) return
+                val extrasJson = buildJsonObject {
+                    put("action", action)
+                    val bundle = intent.extras
+                    if (bundle != null) {
+                        put("extras", buildJsonObject {
+                            for (key in bundle.keySet()) {
+                                @Suppress("DEPRECATION")
+                                val value = bundle.get(key)
+                                put(key, value?.toString().orEmpty())
+                            }
+                        })
+                    }
+                }.toString()
+                val app = RelayApplication.instance
+                app.repository.workflows.value.filter { it.enabled }.forEach { wf ->
+                    val matched = wf.triggers.filterIsInstance<TriggerSpec.IntentReceived>()
+                        .any { it.actionName.trim() == action }
+                    if (matched) {
+                        scope.launch {
+                            app.runner.run(wf, "Intent: $action", TypedValue.Json(extrasJson))
+                        }
+                    }
+                }
+            }
+        }
+        runCatching {
+            ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+            customIntentReceiver = receiver
+        }
     }
 
     private fun registerWifiCallback() {
@@ -132,6 +209,20 @@ class RelayForegroundService : Service() {
         if (now - prev < windowMs) return false
         lastTriggerMap[key] = now
         return true
+    }
+
+    private fun dispatchScreenEvent(event: String) {
+        if (!debounce("screen_$event", 1200L)) return
+        val app = RelayApplication.instance
+        app.repository.workflows.value.filter { it.enabled }.forEach { wf ->
+            wf.triggers.filterIsInstance<TriggerSpec.ScreenEvent>().forEach { trig ->
+                if (trig.event.equals(event, ignoreCase = true)) {
+                    scope.launch { app.runner.run(wf, trig.summary, TypedValue.Text(event)) }
+                } else if (event == "SCREEN_OFF" && trig.event.equals("SCREEN_ON", ignoreCase = true) && wf.exitActions.isNotEmpty()) {
+                    scope.launch { app.runner.run(wf, "Screen Off Exit", TypedValue.Text(event), isExitRun = true) }
+                }
+            }
+        }
     }
 
     private fun dispatchWifi(connected: Boolean) {

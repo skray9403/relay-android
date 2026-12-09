@@ -35,11 +35,20 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug --stacktrace
 
+      - name: Build Release APK (R8 Verify)
+        run: gradle assembleRelease --stacktrace
+
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: relay-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload Release APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: relay-release-apk
+          path: app/build/outputs/apk/release/app-release*.apk
 
       - name: Publish Rolling Debug Release
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'

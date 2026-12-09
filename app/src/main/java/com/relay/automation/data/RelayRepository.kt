@@ -156,6 +156,9 @@ class RelayRepository(context: Context) {
         return json.encodeToString(RelayBackupBundle(workflows = _workflows.value, variables = vars))
     }
 
+    fun exportSingleWorkflowJson(workflow: Workflow): String =
+        json.encodeToString(RelayBackupBundle(workflows = listOf(workflow), variables = emptyList()))
+
     fun importBackupJson(raw: String): Result<Int> = runCatching {
         val bundle = json.decodeFromString<RelayBackupBundle>(raw)
         bundle.workflows.forEach { upsertWorkflow(it) }

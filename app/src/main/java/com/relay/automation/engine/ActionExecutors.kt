@@ -393,6 +393,139 @@ class ActionExecutors(
             TypedValue.Text(RootBackend.runSu(cmd))
         }
 
+        // --- Phase 4: AI Prompt, Termux Command, Desktop Bridge ---
+        is ActionBlock.AiPrompt -> {
+            val prompt = ExpressionResolver.resolve(block.promptExpr, ctx)
+            val sysPrompt = ExpressionResolver.resolve(block.systemPrompt, ctx)
+            val keyName = block.apiKeyVar.trim().removePrefix("%")
+            val apiKey = ctx.localVars[keyName] ?: ctx.globalVars[keyName]
+                ?: ExpressionResolver.resolve(block.apiKeyVar, ctx)
+            val mediaType = "application/json; charset=utf-8".toMediaType()
+            if (block.provider.equals("GEMINI", ignoreCase = true)) {
+                if (apiKey.isBlank()) {
+                    throw IllegalStateException("Set global variable %$keyName with your Gemini API key in Power Console")
+                }
+                val url = block.endpointUrl.ifBlank {
+                    "https://generativelanguage.googleapis.com/v1beta/models/${block.model}:generateContent?key=$apiKey"
+                }
+                val payload = buildJsonObject {
+                    if (sysPrompt.isNotBlank()) {
+                        put("system_instruction", buildJsonObject {
+                            put("parts", buildJsonArray { add(buildJsonObject { put("text", sysPrompt) }) })
+                        })
+                    }
+                    put("contents", buildJsonArray {
+                        add(buildJsonObject {
+                            put("parts", buildJsonArray { add(buildJsonObject { put("text", prompt) }) })
+                        })
+                    })
+                }.toString()
+                val req = Request.Builder().url(url).post(payload.toRequestBody(mediaType)).build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    ctx.localVars["http_status"] = resp.code.toString()
+                    if (!resp.isSuccessful) throw IllegalStateException("Gemini HTTP ${resp.code}: ${raw.take(200)}")
+                    val parsed = Json.parseToJsonElement(raw).jsonObject
+                    val text = parsed["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
+                        ?.get("content")?.jsonObject
+                        ?.get("parts")?.jsonArray?.firstOrNull()?.jsonObject
+                        ?.get("text")?.jsonPrimitive?.contentOrNull
+                        ?: raw
+                    TypedValue.Text(text)
+                }
+            } else {
+                val url = block.endpointUrl.ifBlank { "https://api.openai.com/v1/chat/completions" }
+                val payload = buildJsonObject {
+                    put("model", block.model)
+                    put("messages", buildJsonArray {
+                        if (sysPrompt.isNotBlank()) {
+                            add(buildJsonObject { put("role", "system"); put("content", sysPrompt) })
+                        }
+                        add(buildJsonObject { put("role", "user"); put("content", prompt) })
+                    })
+                }.toString()
+                val reqBuilder = Request.Builder().url(url).post(payload.toRequestBody(mediaType))
+                if (apiKey.isNotBlank()) reqBuilder.addHeader("Authorization", "Bearer $apiKey")
+                httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    ctx.localVars["http_status"] = resp.code.toString()
+                    if (!resp.isSuccessful) throw IllegalStateException("AI HTTP ${resp.code}: ${raw.take(200)}")
+                    val parsed = Json.parseToJsonElement(raw).jsonObject
+                    val text = parsed["choices"]?.jsonArray?.firstOrNull()?.jsonObject
+                        ?.get("message")?.jsonObject
+                        ?.get("content")?.jsonPrimitive?.contentOrNull
+                        ?: raw
+                    TypedValue.Text(text)
+                }
+            }
+        }
+
+        is ActionBlock.TermuxCommand -> {
+            val resolvedArgs = ExpressionResolver.resolve(block.argumentsExpr, ctx)
+            val resolvedWorkdir = ExpressionResolver.resolve(block.workingDir, ctx)
+            val argArray = parseShellArgs(resolvedArgs)
+            val intent = Intent("com.termux.RUN_COMMAND").apply {
+                setClassName("com.termux", "com.termux.app.RunCommandService")
+                putExtra("com.termux.RUN_COMMAND_PATH", block.executablePath)
+                if (argArray.isNotEmpty()) putExtra("com.termux.RUN_COMMAND_ARGUMENTS", argArray)
+                if (resolvedWorkdir.isNotBlank()) putExtra("com.termux.RUN_COMMAND_WORKDIR", resolvedWorkdir)
+                putExtra("com.termux.RUN_COMMAND_BACKGROUND", block.background)
+            }
+            runCatching { context.startForegroundService(intent) }
+                .recoverCatching { context.startService(intent) }
+                .getOrThrow()
+            TypedValue.Text("Termux dispatched: ${block.executablePath} $resolvedArgs".trim())
+        }
+
+        is ActionBlock.DesktopBridge -> {
+            val url = ExpressionResolver.resolve(block.baseUrlExpr, ctx)
+            val payload = ExpressionResolver.resolve(block.payloadExpr, ctx)
+            val tokenKey = block.tokenVar.trim().removePrefix("%")
+            val token = ctx.localVars[tokenKey] ?: ctx.globalVars[tokenKey] ?: ""
+            val bodyJson = buildJsonObject {
+                put("action", block.actionName)
+                put("payload", payload)
+                put("timestampMs", System.currentTimeMillis())
+            }.toString()
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            if (token.isNotBlank()) reqBuilder.addHeader("Authorization", "Bearer $token")
+            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                ctx.localVars["http_status"] = resp.code.toString()
+                if (!resp.isSuccessful) throw IllegalStateException("Desktop Bridge HTTP ${resp.code}: ${raw.take(200)}")
+                TypedValue.Text(raw.ifBlank { "OK (${resp.code})" })
+            }
+        }
+
         is ActionBlock.IfBranch, is ActionBlock.RepeatCount, is ActionBlock.WaitDelay, is ActionBlock.StopWorkflow -> TypedValue.Empty
+    }
+
+    private fun parseShellArgs(raw: String): Array<String> {
+        val out = mutableListOf<String>()
+        val cur = StringBuilder()
+        var inQuotes = false
+        var quoteChar = '"'
+        for (ch in raw) {
+            when {
+                inQuotes -> {
+                    if (ch == quoteChar) inQuotes = false else cur.append(ch)
+                }
+                ch == '"' || ch == ''' -> {
+                    inQuotes = true
+                    quoteChar = ch
+                }
+                ch.isWhitespace() -> {
+                    if (cur.isNotEmpty()) {
+                        out.add(cur.toString())
+                        cur.clear()
+                    }
+                }
+                else -> cur.append(ch)
+            }
+        }
+        if (cur.isNotEmpty()) out.add(cur.toString())
+        return out.toTypedArray()
     }
 }

@@ -177,7 +177,19 @@ sealed class TriggerSpec {
         override val summary get() = "Notification${if (packageFilter.isNotBlank()) " from $packageFilter" else ""}${if (textContains.isNotBlank()) " matching '$textContains'" else ""}"
     }
 
-    // --- Phase 3: Broadcast Intent ---
+    // --- Phase 3: Broadcast Intent & Screen Events ---
+    @Serializable @SerialName("screen_event")
+    data class ScreenEvent(
+        override val id: String = UUID.randomUUID().toString(),
+        val event: String = "SCREEN_ON" // SCREEN_ON, SCREEN_OFF, USER_PRESENT
+    ) : TriggerSpec() {
+        override val summary get() = when (event.uppercase()) {
+            "SCREEN_OFF" -> "Screen Turned Off"
+            "USER_PRESENT" -> "Device Unlocked"
+            else -> "Screen Turned On"
+        }
+    }
+
     @Serializable @SerialName("intent_received")
     data class IntentReceived(
         override val id: String = UUID.randomUUID().toString(),
@@ -621,6 +633,45 @@ sealed class ActionBlock {
     ) : ActionBlock() {
         override val label get() = "Root Shell (su): $commandExpr"
         override val phase get() = 3
+    }
+
+    // --- Phase 4: AI, Termux & Desktop Bridge ---
+    @Serializable @SerialName("ai_prompt")
+    data class AiPrompt(
+        override val id: String = UUID.randomUUID().toString(),
+        val provider: String = "GEMINI",
+        val model: String = "gemini-2.5-flash",
+        val endpointUrl: String = "",
+        val apiKeyVar: String = "gemini_api_key",
+        val systemPrompt: String = "You are a concise Android automation assistant.",
+        val promptExpr: String = "@prev"
+    ) : ActionBlock() {
+        override val label get() = "AI ($provider / $model): ${promptExpr.take(32)}"
+        override val phase get() = 4
+    }
+
+    @Serializable @SerialName("termux_command")
+    data class TermuxCommand(
+        override val id: String = UUID.randomUUID().toString(),
+        val executablePath: String = "/data/data/com.termux/files/usr/bin/bash",
+        val argumentsExpr: String = "-lc \"echo hello from relay\"",
+        val workingDir: String = "/data/data/com.termux/files/home",
+        val background: Boolean = true
+    ) : ActionBlock() {
+        override val label get() = "Termux: ${argumentsExpr.take(36)}"
+        override val phase get() = 4
+    }
+
+    @Serializable @SerialName("desktop_bridge")
+    data class DesktopBridge(
+        override val id: String = UUID.randomUUID().toString(),
+        val baseUrlExpr: String = "http://100.64.0.1:8765/relay",
+        val tokenVar: String = "desktop_token",
+        val actionName: String = "notify",
+        val payloadExpr: String = "@prev"
+    ) : ActionBlock() {
+        override val label get() = "Desktop Bridge ($actionName)"
+        override val phase get() = 4
     }
 }
 

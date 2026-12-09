@@ -11,6 +11,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import android.content.Intent
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.relay.automation.RelayApplication
@@ -28,6 +30,7 @@ enum class RelayTab(val label: String) { RULES("Rules"), SHORTCUTS("Shortcuts"),
 @Composable
 fun RelayApp() {
     val app = remember { RelayApplication.instance }
+    val context = LocalContext.current
     val workflows by app.repository.workflows.collectAsStateWithLifecycle()
     val variables by app.repository.variables.collectAsStateWithLifecycle()
     val logs by app.repository.logs.collectAsStateWithLifecycle()
@@ -57,6 +60,15 @@ fun RelayApp() {
                 editingWorkflow = null
             },
             onTestRun = { wf -> runWorkflow(wf) },
+            onShare = { wf ->
+                val payload = app.repository.exportSingleWorkflowJson(wf)
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, "${wf.name}.relay.json")
+                    putExtra(Intent.EXTRA_TEXT, payload)
+                }
+                context.startActivity(Intent.createChooser(sendIntent, "Share ${wf.name}"))
+            },
             onBack = { editingWorkflow = null }
         )
     } else {

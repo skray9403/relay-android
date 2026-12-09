@@ -21,10 +21,12 @@
     <uses-permission android:name="android.permission.WRITE_SETTINGS" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission" />
 
-    <!-- Phase 3: Floating Overlay Scenes -->
+    <!-- Phase 3 & 4: Floating Overlay Scenes & Termux Command Bridge -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
 
     <queries>
+        <package android:name="com.termux" />
         <intent>
             <action android:name="com.twofortyfouram.locale.intent.action.EDIT_SETTING" />
         </intent>
@@ -197,6 +199,15 @@
         <receiver
             android:name=".service.GeofenceReceiver"
             android:exported="false" />
+
+        <activity
+            android:name=".service.RelayWidgetConfigureActivity"
+            android:exported="true"
+            android:label="Configure Relay Widget">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
 
         <receiver
             android:name=".service.RelayWidgetProvider"
