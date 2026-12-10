@@ -1,6 +1,8 @@
 package com.relay.automation.ui.screens
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -476,13 +478,14 @@ fun WorkflowEditorScreen(
         )
     }
     if (showActionPicker) {
-        val options = remember { actionCatalog() }
+        val entries = remember { actionCatalogEntries() }
         SearchablePickerSheet(
             title = "Add action",
-            items = options.map { it.first },
+            items = entries.map { it.label },
+            itemCategories = entries.map { it.category },
             onSelect = { idx ->
                 val newIdx = wf.actions.size
-                wf = wf.copy(actions = wf.actions + options[idx].second)
+                wf = wf.copy(actions = wf.actions + entries[idx].block)
                 showActionPicker = false
                 editingActionIndex = newIdx
             },
@@ -490,13 +493,14 @@ fun WorkflowEditorScreen(
         )
     }
     if (showExitActionPicker) {
-        val options = remember { actionCatalog() }
+        val entries = remember { actionCatalogEntries() }
         SearchablePickerSheet(
             title = "Add exit action",
-            items = options.map { it.first },
+            items = entries.map { it.label },
+            itemCategories = entries.map { it.category },
             onSelect = { idx ->
                 val newIdx = wf.exitActions.size
-                wf = wf.copy(exitActions = wf.exitActions + options[idx].second)
+                wf = wf.copy(exitActions = wf.exitActions + entries[idx].block)
                 showExitActionPicker = false
                 editingExitActionIndex = newIdx
             },
@@ -609,13 +613,21 @@ fun WorkflowEditorScreen(
 private fun SearchablePickerSheet(
     title: String,
     items: List<String>,
+    itemCategories: List<String>? = null,
     onSelect: (Int) -> Unit,
     onDismiss: () -> Unit
 ) {
     var query by remember { mutableStateOf("") }
-    val indexed = remember(items, query) {
+    var selectedCategory by remember { mutableStateOf("All") }
+    val categories = remember(itemCategories) {
+        if (itemCategories == null) emptyList() else listOf("All") + itemCategories.distinct()
+    }
+    val indexed = remember(items, itemCategories, query, selectedCategory) {
         items.mapIndexedNotNull { idx, label ->
-            if (query.isBlank() || label.contains(query.trim(), ignoreCase = true)) idx to label else null
+            val catMatch = selectedCategory == "All" || itemCategories == null || itemCategories.getOrNull(idx) == selectedCategory
+            val qMatch = query.isBlank() || label.contains(query.trim(), ignoreCase = true) ||
+                (itemCategories?.getOrNull(idx)?.contains(query.trim(), ignoreCase = true) == true)
+            if (catMatch && qMatch) idx to label else null
         }
     }
 
@@ -634,8 +646,25 @@ private fun SearchablePickerSheet(
                 placeholder = { Text("Search ${items.size} options") },
                 singleLine = true,
                 shape = CircleShape,
-                modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
+                modifier = Modifier.fillMaxWidth().padding(bottom = if (categories.isNotEmpty()) 8.dp else 12.dp)
             )
+            if (categories.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    categories.forEach { cat ->
+                        FilterChip(
+                            selected = selectedCategory == cat,
+                            onClick = { selectedCategory = cat },
+                            label = { Text(cat) }
+                        )
+                    }
+                }
+            }
             LazyColumn(
                 modifier = Modifier.heightIn(max = 420.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -643,6 +672,7 @@ private fun SearchablePickerSheet(
                 itemsIndexed(indexed, key = { _, pair -> pair.first }, contentType = { _, _ -> "picker_item" }) { pos, (origIdx, label) ->
                     RelaySegmentedRow(
                         title = label,
+                        subtitle = if (selectedCategory == "All") itemCategories?.getOrNull(origIdx) else null,
                         position = segmentPosition(pos, indexed.size),
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         onClick = { onSelect(origIdx) }

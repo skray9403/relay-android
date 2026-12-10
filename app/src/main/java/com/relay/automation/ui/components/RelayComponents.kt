@@ -90,8 +90,8 @@ fun <T> RelayFloatingBottomBar(
         Surface(
             shape = CircleShape,
             color = MaterialTheme.colorScheme.primaryContainer,
-            tonalElevation = 6.dp,
-            shadowElevation = 10.dp
+            tonalElevation = 3.dp,
+            shadowElevation = 5.dp
         ) {
             Row(
                 modifier = Modifier.padding(all = 8.dp),

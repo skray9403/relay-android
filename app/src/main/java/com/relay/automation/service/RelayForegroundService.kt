@@ -136,7 +136,7 @@ class RelayForegroundService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val notif = NotificationCompat.Builder(this, channelId)
-            .setSmallIcon(android.R.drawable.ic_menu_manage)
+            .setSmallIcon(R.drawable.ic_stat_relay)
             .setContentTitle("Relay Automation Engine")
             .setContentText(statusText)
             .setOngoing(true)

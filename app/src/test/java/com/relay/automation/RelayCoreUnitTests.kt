@@ -13,6 +13,7 @@ import com.relay.automation.engine.ActionExecutors
 import com.relay.automation.engine.WorkflowRunner
 import com.relay.automation.service.RelayForegroundService
 import com.relay.automation.service.ShareEntryActivity
+import com.relay.automation.ui.screens.actionCatalogEntries
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.*
@@ -327,5 +328,14 @@ class RelayCoreUnitTests {
         assertFalse(ActionExecutors.isValidPackageName("com.example.app;id"))
         assertTrue(ActionExecutors.isValidImeId("com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME"))
         assertFalse(ActionExecutors.isValidImeId("bad ime; whoami"))
+    }
+
+    @Test
+    fun v240ActionCatalog_hasCleanCategoriesAndUniqueLabels() {
+        val entries = actionCatalogEntries()
+        assertTrue(entries.size >= 65)
+        val categories = entries.map { it.category }.toSet()
+        assertTrue(categories.containsAll(setOf("Flow", "Device", "Display", "System", "Apps & UI", "Data & AI", "Files & PIM")))
+        assertEquals("Action catalog labels must be unique", entries.size, entries.map { it.label }.toSet().size)
     }
 }

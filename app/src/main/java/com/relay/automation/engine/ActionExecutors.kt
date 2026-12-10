@@ -28,6 +28,7 @@ import android.util.Base64
 import android.view.KeyEvent
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import com.relay.automation.R
 import com.relay.automation.backend.*
 import com.relay.automation.data.RelayHttpClient
 import com.relay.automation.data.RelayRepository
@@ -334,7 +335,7 @@ class ActionExecutors(
                 NotificationChannel(channelId, "Workflow Notifications", NotificationManager.IMPORTANCE_DEFAULT)
             )
             val notif = NotificationCompat.Builder(context, channelId)
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setSmallIcon(R.drawable.ic_stat_relay)
                 .setContentTitle(title)
                 .setContentText(body)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))

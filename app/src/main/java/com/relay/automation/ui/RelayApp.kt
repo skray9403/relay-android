@@ -135,7 +135,7 @@ fun RelayApp() {
                     app.repository.deleteWorkflow(id)
                     editingWorkflowId = null
                     draftNewWorkflow = null
-                    scope.launch { snackbarHost.showSnackbar("Deleted relay") }
+                    scope.launch { snackbarHost.showSnackbar("Deleted rule") }
                 },
                 onTestRun = runWorkflowSuspend,
                 onShare = shareWorkflow,
@@ -157,7 +157,7 @@ fun RelayApp() {
                                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                 modifier = Modifier.padding(top = 12.dp)
                             ) {
-                                Icon(Icons.Rounded.Add, contentDescription = "New relay")
+                                Icon(Icons.Rounded.Add, contentDescription = "New rule")
                             }
                         }
                     ) {
@@ -222,7 +222,7 @@ fun RelayApp() {
                                     scope.launch {
                                         snackbarHost.showSnackbar(
                                             res.fold(
-                                                onSuccess = { "Imported $it relay(s)" },
+                                                onSuccess = { "Imported $it rule(s)" },
                                                 onFailure = { "Import failed: ${it.message}" }
                                             )
                                         )
@@ -250,7 +250,7 @@ fun RelayApp() {
                                     app.repository.deleteWorkflow(id)
                                     draftNewWorkflow = null
                                     editingWorkflowId = null
-                                    scope.launch { snackbarHost.showSnackbar("Deleted relay") }
+                                    scope.launch { snackbarHost.showSnackbar("Deleted rule") }
                                 },
                                 onTestRun = runWorkflowSuspend,
                                 onShare = shareWorkflow,
@@ -266,7 +266,7 @@ fun RelayApp() {
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    "Select a relay or create a new one",
+                                    "Select a rule or create a new one",
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -290,7 +290,7 @@ fun RelayApp() {
                         ExtendedFloatingActionButton(
                             onClick = { showCreateSheet = true },
                             icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-                            text = { Text("New relay") },
+                            text = { Text("New rule") },
                             containerColor = MaterialTheme.colorScheme.primaryContainer,
                             contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                             shape = RoundedCornerShape(20.dp)
@@ -308,7 +308,13 @@ fun RelayApp() {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(top = innerPadding.calculateTopPadding())
+                        .padding(top = innerPadding.calculateTopPadding()),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                Box(
+                    modifier = Modifier
+                        .widthIn(max = 600.dp)
+                        .fillMaxSize()
                 ) {
                     val bottomPad = innerPadding.calculateBottomPadding() + 88.dp
                     when (currentTab) {
@@ -350,7 +356,7 @@ fun RelayApp() {
                                 scope.launch {
                                     snackbarHost.showSnackbar(
                                         res.fold(
-                                            onSuccess = { "Imported $it relay(s)" },
+                                            onSuccess = { "Imported $it rule(s)" },
                                             onFailure = { "Import failed: ${it.message}" }
                                         )
                                     )
@@ -359,6 +365,7 @@ fun RelayApp() {
                             bottomContentPadding = bottomPad
                         )
                     }
+                }
                 }
             }
         }
@@ -378,7 +385,7 @@ fun RelayApp() {
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    "Create a relay",
+                    "Create a rule",
                     style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.padding(bottom = 8.dp)
                 )
@@ -401,7 +408,7 @@ fun RelayApp() {
                 )
                 RelaySegmentedRow(
                     title = "Manual shortcut",
-                    subtitle = "One-tap action pipeline with Magic Variables, Quick Run, Share Sheet, or QS Tile",
+                    subtitle = "Run from a tap, Share sheet, or Quick Settings tile",
                     position = SegmentPosition.Last,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     leading = {

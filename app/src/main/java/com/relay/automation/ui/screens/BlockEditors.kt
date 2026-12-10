@@ -35,75 +35,84 @@ import com.relay.automation.model.TriggerSpec
 
 private val magicTokens = listOf("@prev", "%repeat_item", "%repeat_index", "%termux_stdout", "%termux_exit_code", "%battery", "%time", "%wifi_ssid", "%share_input", "%clipboard", "%lat", "%lon", "%address")
 
-fun actionCatalog(): List<Pair<String, ActionBlock>> = listOf(
-    "If / else branch" to ActionBlock.IfBranch(),
-    "Repeat loop" to ActionBlock.RepeatCount(),
-    "Repeat with each item" to ActionBlock.RepeatEach(),
-    "Run another rule" to ActionBlock.RunWorkflow(),
-    "Set variable" to ActionBlock.SetVariable(),
-    "Wait / delay" to ActionBlock.WaitDelay(),
-    "Stop rule" to ActionBlock.StopWorkflow(),
-    "Set ringer mode" to ActionBlock.SetRingerMode(mode = "VIBRATE"),
-    "Set Do Not Disturb" to ActionBlock.SetDnd(mode = "PRIORITY"),
-    "Set volume" to ActionBlock.SetVolume(stream = "MEDIA", percent = 50),
-    "Set brightness" to ActionBlock.SetBrightness(percent = 50),
-    "Adaptive brightness" to ActionBlock.SetAutoBrightness(mode = "TOGGLE"),
-    "Turn on Battery Saver" to ActionBlock.SetPowerSaving(enabled = true),
-    "Toggle dark theme" to ActionBlock.SetDarkTheme(mode = "TOGGLE"),
-    "Keep screen awake (Caffeinate)" to ActionBlock.SetCaffeinate(enabled = true, durationMinutes = 30),
-    "Display effects (grayscale / dim)" to ActionBlock.SetDeviceEffects(enabled = true, grayscale = true),
-    "Charging optimization mode" to ActionBlock.SetChargingMode(mode = "ADAPTIVE"),
-    "Toggle flashlight" to ActionBlock.ToggleFlashlight(state = "TOGGLE"),
-    "Media playback control" to ActionBlock.MediaControl(command = "PLAY_PAUSE"),
-    "Vibrate" to ActionBlock.Vibrate(durationMs = 200L),
-    "Speak text aloud" to ActionBlock.SpeakText(),
-    "System quick action (lock / screenshot / QR)" to ActionBlock.SystemQuickAction(action = "SCREEN_OFF"),
-    "Toggle radio or system switch (Shizuku)" to ActionBlock.ShizukuToggleRadio(target = "MOBILE_DATA", enable = true),
-    "Write system setting (System / Secure / Global)" to ActionBlock.SetCustomSetting(),
-    "Freeze or unfreeze apps" to ActionBlock.FreezeApps(mode = "FREEZE"),
-    "Switch keyboard (IME)" to ActionBlock.SetKeyboard(),
-    "Open app" to ActionBlock.LaunchApp(),
-    "Launch app activity" to ActionBlock.LaunchActivity(),
-    "Open URL" to ActionBlock.OpenUrl(),
-    "Show notification" to ActionBlock.ShowNotification(),
-    "Show toast" to ActionBlock.ShowToast(),
-    "Quick Look preview" to ActionBlock.QuickLook(),
-    "Share output" to ActionBlock.ShareOutput(),
-    "Ask for input" to ActionBlock.AskInput(),
-    "Choose from menu" to ActionBlock.ChooseMenu(),
-    "HTTP request" to ActionBlock.HttpRequest(),
-    "Extract JSON value" to ActionBlock.JsonExtract(),
-    "Transform text" to ActionBlock.TextTransform(operation = "UPPER"),
-    "Calculate math" to ActionBlock.MathEval(),
-    "Evaluate expression" to ActionBlock.EvalExpression(),
-    "List operation (split / filter / sort)" to ActionBlock.ListOperation(),
-    "Dictionary (create / get / set)" to ActionBlock.DictionaryOperation(),
-    "Clipboard copy or read" to ActionBlock.ClipboardAction(write = true),
-    "File read, write, or zip" to ActionBlock.FileOperation(),
-    "Image resize, crop, or convert" to ActionBlock.ImageTransform(),
-    "Make PDF" to ActionBlock.MakePdf(),
-    "Extract text from image (OCR)" to ActionBlock.OcrExtractText(),
-    "Date and time math" to ActionBlock.DateMath(),
-    "Calendar find or create event" to ActionBlock.CalendarAction(),
-    "Find contacts" to ActionBlock.ContactsAction(),
-    "Set alarm or timer" to ActionBlock.AlarmTimerAction(),
-    "Get current location" to ActionBlock.GetLocation(),
-    "Get device details" to ActionBlock.GetDeviceDetails(),
-    "Send broadcast intent" to ActionBlock.SendIntent(),
-    "UI tap or click text" to ActionBlock.UiTap(),
-    "UI read screen text" to ActionBlock.UiReadText(),
-    "UI global action" to ActionBlock.UiGlobalAction(action = "SCREENSHOT"),
-    "Dismiss or reply to notification" to ActionBlock.NotificationAction(dismiss = true),
-    "Shizuku shell command" to ActionBlock.ShizukuShell(),
-    "Show floating overlay" to ActionBlock.ShowOverlayScene(),
-    "Fire Tasker or Locale plugin" to ActionBlock.TaskerPlugin(),
-    "Run Tasker task" to ActionBlock.RunTaskerTask(),
-    "Trigger MacroDroid" to ActionBlock.MacroDroidTrigger(),
-    "Root shell command" to ActionBlock.RootShell(),
-    "AI prompt (Gemini / OpenAI / Ollama)" to ActionBlock.AiPrompt(),
-    "Run Termux command" to ActionBlock.TermuxCommand(),
-    "Desktop bridge (Tailscale / LAN)" to ActionBlock.DesktopBridge()
+data class ActionCatalogEntry(
+    val label: String,
+    val category: String,
+    val block: ActionBlock
 )
+
+fun actionCatalogEntries(): List<ActionCatalogEntry> = listOf(
+    ActionCatalogEntry("If / else branch", "Flow", ActionBlock.IfBranch()),
+    ActionCatalogEntry("Repeat loop", "Flow", ActionBlock.RepeatCount()),
+    ActionCatalogEntry("Repeat with each item", "Flow", ActionBlock.RepeatEach()),
+    ActionCatalogEntry("Run another rule", "Flow", ActionBlock.RunWorkflow()),
+    ActionCatalogEntry("Set variable", "Flow", ActionBlock.SetVariable()),
+    ActionCatalogEntry("Wait / delay", "Flow", ActionBlock.WaitDelay()),
+    ActionCatalogEntry("Stop rule", "Flow", ActionBlock.StopWorkflow()),
+    ActionCatalogEntry("Ask for input", "Flow", ActionBlock.AskInput()),
+    ActionCatalogEntry("Choose from menu", "Flow", ActionBlock.ChooseMenu()),
+    ActionCatalogEntry("Set ringer mode", "Device", ActionBlock.SetRingerMode(mode = "VIBRATE")),
+    ActionCatalogEntry("Set Do Not Disturb", "Device", ActionBlock.SetDnd(mode = "PRIORITY")),
+    ActionCatalogEntry("Set volume", "Device", ActionBlock.SetVolume(stream = "MEDIA", percent = 50)),
+    ActionCatalogEntry("Turn on Battery Saver", "Device", ActionBlock.SetPowerSaving(enabled = true)),
+    ActionCatalogEntry("Charging optimization mode", "Device", ActionBlock.SetChargingMode(mode = "ADAPTIVE")),
+    ActionCatalogEntry("Toggle flashlight", "Device", ActionBlock.ToggleFlashlight(state = "TOGGLE")),
+    ActionCatalogEntry("Media playback control", "Device", ActionBlock.MediaControl(command = "PLAY_PAUSE")),
+    ActionCatalogEntry("Vibrate", "Device", ActionBlock.Vibrate(durationMs = 200L)),
+    ActionCatalogEntry("Speak text aloud", "Device", ActionBlock.SpeakText()),
+    ActionCatalogEntry("Get device details", "Device", ActionBlock.GetDeviceDetails()),
+    ActionCatalogEntry("Set brightness", "Display", ActionBlock.SetBrightness(percent = 50)),
+    ActionCatalogEntry("Adaptive brightness", "Display", ActionBlock.SetAutoBrightness(mode = "TOGGLE")),
+    ActionCatalogEntry("Toggle dark theme", "Display", ActionBlock.SetDarkTheme(mode = "TOGGLE")),
+    ActionCatalogEntry("Keep screen awake (Caffeinate)", "Display", ActionBlock.SetCaffeinate(enabled = true, durationMinutes = 30)),
+    ActionCatalogEntry("Display effects (grayscale / dim)", "Display", ActionBlock.SetDeviceEffects(enabled = true, grayscale = true)),
+    ActionCatalogEntry("System quick action (lock / screenshot / QR)", "System", ActionBlock.SystemQuickAction(action = "SCREEN_OFF")),
+    ActionCatalogEntry("Toggle radio or system switch (Shizuku)", "System", ActionBlock.ShizukuToggleRadio(target = "MOBILE_DATA", enable = true)),
+    ActionCatalogEntry("Write system setting (System / Secure / Global)", "System", ActionBlock.SetCustomSetting()),
+    ActionCatalogEntry("Freeze or unfreeze apps", "System", ActionBlock.FreezeApps(mode = "FREEZE")),
+    ActionCatalogEntry("Switch keyboard (IME)", "System", ActionBlock.SetKeyboard()),
+    ActionCatalogEntry("Send broadcast intent", "System", ActionBlock.SendIntent()),
+    ActionCatalogEntry("Shizuku shell command", "System", ActionBlock.ShizukuShell()),
+    ActionCatalogEntry("Root shell command", "System", ActionBlock.RootShell()),
+    ActionCatalogEntry("Run Termux command", "System", ActionBlock.TermuxCommand()),
+    ActionCatalogEntry("Fire Tasker or Locale plugin", "System", ActionBlock.TaskerPlugin()),
+    ActionCatalogEntry("Run Tasker task", "System", ActionBlock.RunTaskerTask()),
+    ActionCatalogEntry("Trigger MacroDroid", "System", ActionBlock.MacroDroidTrigger()),
+    ActionCatalogEntry("Open app", "Apps & UI", ActionBlock.LaunchApp()),
+    ActionCatalogEntry("Launch app activity", "Apps & UI", ActionBlock.LaunchActivity()),
+    ActionCatalogEntry("Open URL", "Apps & UI", ActionBlock.OpenUrl()),
+    ActionCatalogEntry("Show notification", "Apps & UI", ActionBlock.ShowNotification()),
+    ActionCatalogEntry("Show toast", "Apps & UI", ActionBlock.ShowToast()),
+    ActionCatalogEntry("Quick Look preview", "Apps & UI", ActionBlock.QuickLook()),
+    ActionCatalogEntry("Share output", "Apps & UI", ActionBlock.ShareOutput()),
+    ActionCatalogEntry("Show floating overlay", "Apps & UI", ActionBlock.ShowOverlayScene()),
+    ActionCatalogEntry("UI tap or click text", "Apps & UI", ActionBlock.UiTap()),
+    ActionCatalogEntry("UI read screen text", "Apps & UI", ActionBlock.UiReadText()),
+    ActionCatalogEntry("UI global action", "Apps & UI", ActionBlock.UiGlobalAction(action = "SCREENSHOT")),
+    ActionCatalogEntry("Dismiss or reply to notification", "Apps & UI", ActionBlock.NotificationAction(dismiss = true)),
+    ActionCatalogEntry("HTTP request", "Data & AI", ActionBlock.HttpRequest()),
+    ActionCatalogEntry("Extract JSON value", "Data & AI", ActionBlock.JsonExtract()),
+    ActionCatalogEntry("Transform text", "Data & AI", ActionBlock.TextTransform(operation = "UPPER")),
+    ActionCatalogEntry("Calculate math", "Data & AI", ActionBlock.MathEval()),
+    ActionCatalogEntry("Evaluate expression", "Data & AI", ActionBlock.EvalExpression()),
+    ActionCatalogEntry("List operation (split / filter / sort)", "Data & AI", ActionBlock.ListOperation()),
+    ActionCatalogEntry("Dictionary (create / get / set)", "Data & AI", ActionBlock.DictionaryOperation()),
+    ActionCatalogEntry("Clipboard copy or read", "Data & AI", ActionBlock.ClipboardAction(write = true)),
+    ActionCatalogEntry("AI prompt (Gemini / OpenAI / Ollama)", "Data & AI", ActionBlock.AiPrompt()),
+    ActionCatalogEntry("Desktop bridge (Tailscale / LAN)", "Data & AI", ActionBlock.DesktopBridge()),
+    ActionCatalogEntry("File read, write, or zip", "Files & PIM", ActionBlock.FileOperation()),
+    ActionCatalogEntry("Image resize, crop, or convert", "Files & PIM", ActionBlock.ImageTransform()),
+    ActionCatalogEntry("Make PDF", "Files & PIM", ActionBlock.MakePdf()),
+    ActionCatalogEntry("Extract text from image (OCR)", "Files & PIM", ActionBlock.OcrExtractText()),
+    ActionCatalogEntry("Date and time math", "Files & PIM", ActionBlock.DateMath()),
+    ActionCatalogEntry("Calendar find or create event", "Files & PIM", ActionBlock.CalendarAction()),
+    ActionCatalogEntry("Find contacts", "Files & PIM", ActionBlock.ContactsAction()),
+    ActionCatalogEntry("Set alarm or timer", "Files & PIM", ActionBlock.AlarmTimerAction()),
+    ActionCatalogEntry("Get current location", "Files & PIM", ActionBlock.GetLocation())
+)
+
+fun actionCatalog(): List<Pair<String, ActionBlock>> =
+    actionCatalogEntries().map { it.label to it.block }
 
 @Composable
 private fun MagicTokenRow(
@@ -155,9 +164,60 @@ private fun MagicTokenRow(
                 }
             },
             confirmButton = {},
-            dismissButton = { TextButton(onClick = { showMagicPicker = false }) { Text("Close") } }
+            dismissButton = { TextButton(onClick = { showMagicPicker = false }) { Text("Cancel") } }
         )
     }
+}
+
+private fun humanizeOption(raw: String): String = when (raw.uppercase()) {
+    "SCREEN_ON" -> "Screen on"
+    "SCREEN_OFF" -> "Screen off"
+    "USER_PRESENT" -> "Device unlocked"
+    "PLAY_PAUSE" -> "Play / pause"
+    "NOT_EQUALS" -> "Doesn't equal"
+    "GT" -> "Greater than"
+    "LT" -> "Less than"
+    "REGEX" -> "Matches regex"
+    "REGEX_EXTRACT" -> "Regex extract"
+    "URL_ENCODE" -> "URL encode"
+    "BASE64_ENCODE" -> "Base64 encode"
+    "BASE64_DECODE" -> "Base64 decode"
+    "FILTER_CONTAINS" -> "Filter containing"
+    "SORT_ASC" -> "Sort A–Z"
+    "SORT_DESC" -> "Sort Z–A"
+    "MOBILE_DATA" -> "Mobile data"
+    "BACK_GESTURE" -> "Back gesture"
+    "TAKE_SCREENSHOT" -> "Take screenshot"
+    "SPLIT_SCREEN" -> "Split screen"
+    "OPEN_CAMERA" -> "Open camera"
+    "OPEN_VIDEO_CAMERA" -> "Open video"
+    "OPEN_QR_SCANNER" -> "QR scanner"
+    "OPEN_NOW_PLAYING" -> "Now Playing"
+    "LIKE_CURRENT_SONG" -> "Like song"
+    "PIN_APP" -> "Pin app"
+    "CIRCLE_TO_SEARCH" -> "Circle to Search"
+    "LOCK_SCREEN" -> "Lock screen"
+    "OPENAI_COMPAT" -> "OpenAI / Ollama"
+    "CONVERT_JPEG" -> "Convert JPEG"
+    "CONVERT_PNG" -> "Convert PNG"
+    "CONVERT_WEBP" -> "Convert WebP"
+    "CROP_SQUARE" -> "Crop square"
+    "ADD_MINUTES" -> "Add minutes"
+    "ADD_HOURS" -> "Add hours"
+    "ADD_DAYS" -> "Add days"
+    "ISO_8601" -> "ISO 8601"
+    "EPOCH_MS" -> "Epoch ms"
+    "FIND_TODAY" -> "Today's events"
+    "FIND_UPCOMING" -> "Upcoming events"
+    "CREATE_EVENT" -> "Create event"
+    "WIFI_SSID" -> "Wi-Fi SSID"
+    "ANDROID_VERSION" -> "Android version"
+    "STORAGE_FREE_MB" -> "Free storage"
+    "IP_ADDRESS" -> "IP address"
+    "SCREEN_BRIGHTNESS" -> "Brightness"
+    "NFC" -> "NFC"
+    "GET", "POST", "PUT", "DELETE", "1", "2", "3" -> raw
+    else -> raw.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }
 }
 
 @Composable
@@ -172,9 +232,35 @@ private fun OptionChipsRow(options: List<String>, selected: String, onSelect: (S
             FilterChip(
                 selected = selected.equals(opt, ignoreCase = true),
                 onClick = { onSelect(opt) },
-                label = { Text(opt) }
+                label = { Text(humanizeOption(opt)) }
             )
         }
+    }
+}
+
+@Composable
+private fun BinaryChoiceRow(
+    leftLabel: String,
+    rightLabel: String,
+    isLeftSelected: Boolean,
+    onSelect: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        FilterChip(
+            selected = isLeftSelected,
+            onClick = { onSelect(true) },
+            label = { Text(leftLabel) },
+            modifier = Modifier.weight(1f)
+        )
+        FilterChip(
+            selected = !isLeftSelected,
+            onClick = { onSelect(false) },
+            label = { Text(rightLabel) },
+            modifier = Modifier.weight(1f)
+        )
     }
 }
 
@@ -229,7 +315,7 @@ fun TriggerEditorDialog(
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("Use Current Wi-Fi SSID") }
-                        ToggleRow("Trigger on Connect (off = Disconnect)", t.onConnect) {
+                        BinaryChoiceRow("Connect", "Disconnect", t.onConnect) {
                             current = t.copy(onConnect = it)
                         }
                     }
@@ -245,12 +331,12 @@ fun TriggerEditorDialog(
                             onClick = { showBtPicker = true },
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("Pick Paired Bluetooth Device") }
-                        ToggleRow("Trigger on Connect (off = Disconnect)", t.onConnect) {
+                        BinaryChoiceRow("Connect", "Disconnect", t.onConnect) {
                             current = t.copy(onConnect = it)
                         }
                     }
                     is TriggerSpec.ChargingState -> {
-                        ToggleRow("Plugged In (off = Unplugged)", t.pluggedIn) {
+                        BinaryChoiceRow("Plugged in", "Unplugged", t.pluggedIn) {
                             current = t.copy(pluggedIn = it)
                         }
                     }
@@ -365,7 +451,7 @@ fun TriggerEditorDialog(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        ToggleRow("Trigger on Enter (off = Exit)", t.onEnter) {
+                        BinaryChoiceRow("Enter area", "Leave area", t.onEnter) {
                             current = t.copy(onEnter = it)
                         }
                     }
@@ -473,7 +559,7 @@ fun TriggerEditorDialog(
                         }
                     }
                     is TriggerSpec.AndroidAutoState -> {
-                        ToggleRow("Trigger on connect (off = disconnect)", t.connected) {
+                        BinaryChoiceRow("Connected", "Disconnected", t.connected) {
                             current = t.copy(connected = it)
                         }
                     }
@@ -685,7 +771,7 @@ private fun NestedActionListSection(
                                     list.add(idx - 1, item)
                                     onUpdate(list)
                                 },
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(44.dp)
                             ) { Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Up", modifier = Modifier.size(16.dp)) }
                         }
                         if (idx < blocks.lastIndex) {
@@ -696,12 +782,12 @@ private fun NestedActionListSection(
                                     list.add(idx + 1, item)
                                     onUpdate(list)
                                 },
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(44.dp)
                             ) { Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Down", modifier = Modifier.size(16.dp)) }
                         }
                         IconButton(
                             onClick = { onUpdate(blocks.toMutableList().apply { removeAt(idx) }) },
-                            modifier = Modifier.size(28.dp)
+                            modifier = Modifier.size(44.dp)
                         ) { Icon(Icons.Rounded.Delete, contentDescription = "Remove", modifier = Modifier.size(16.dp)) }
                     }
                 }
@@ -733,7 +819,7 @@ private fun NestedActionListSection(
                 }
             },
             confirmButton = {},
-            dismissButton = { TextButton(onClick = { showAddPicker = false }) { Text("Close") } }
+            dismissButton = { TextButton(onClick = { showAddPicker = false }) { Text("Cancel") } }
         )
     }
 
@@ -890,7 +976,7 @@ fun ActionEditorDialog(
                         MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(expression = a.expression + tok) }
                     }
                     is ActionBlock.ClipboardAction -> {
-                        ToggleRow("Write to Clipboard (off = Read)", a.write) { current = a.copy(write = it) }
+                        BinaryChoiceRow("Write clipboard", "Read clipboard", a.write) { current = a.copy(write = it) }
                         if (a.write) {
                             OutlinedTextField(value = a.textExpr, onValueChange = { current = a.copy(textExpr = it) }, label = { Text("Text to Copy") }, modifier = Modifier.fillMaxWidth())
                             MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(textExpr = a.textExpr + tok) }
@@ -910,7 +996,7 @@ fun ActionEditorDialog(
                         OutlinedTextField(value = a.action, onValueChange = { current = a.copy(action = it) }, label = { Text("Intent Action") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(value = a.packageName, onValueChange = { current = a.copy(packageName = it) }, label = { Text("Target Package (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(value = a.dataUriExpr, onValueChange = { current = a.copy(dataUriExpr = it) }, label = { Text("Data URI (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        ToggleRow("Send Broadcast (off = Start Activity)", a.broadcast) { current = a.copy(broadcast = it) }
+                        BinaryChoiceRow("Broadcast", "Start activity", a.broadcast) { current = a.copy(broadcast = it) }
                     }
                     is ActionBlock.ShowNotification -> {
                         OutlinedTextField(value = a.titleExpr, onValueChange = { current = a.copy(titleExpr = it) }, label = { Text("Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -1263,7 +1349,7 @@ fun ActionEditorDialog(
                 }
             },
             confirmButton = {},
-            dismissButton = { TextButton(onClick = { showWorkflowPicker = false }) { Text("Close") } }
+            dismissButton = { TextButton(onClick = { showWorkflowPicker = false }) { Text("Cancel") } }
         )
     }
 }
