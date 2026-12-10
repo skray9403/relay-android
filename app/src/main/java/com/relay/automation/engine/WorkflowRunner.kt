@@ -58,13 +58,13 @@ class WorkflowRunner(
             is ActionBlock.SendIntent,
             is ActionBlock.RunTaskerTask,
             is ActionBlock.MacroDroidTrigger,
-            is ActionBlock.RunTaskerPlugin,
+            is ActionBlock.TaskerPlugin,
             is ActionBlock.OpenUrl,
             is ActionBlock.FileOperation,
             is ActionBlock.GetLocation,
-            is ActionBlock.ReadCalendar,
-            is ActionBlock.ReadContacts,
-            is ActionBlock.GetClipboard -> true
+            is ActionBlock.CalendarAction,
+            is ActionBlock.ContactsAction,
+            is ActionBlock.ClipboardAction -> true
             else -> false
         }
     }
