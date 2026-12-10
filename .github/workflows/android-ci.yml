@@ -32,6 +32,9 @@ jobs:
         with:
           gradle-version: '9.6.0'
 
+      - name: Run Unit Tests
+        run: gradle testDebugUnitTest --stacktrace
+
       - name: Build Debug APK
         run: gradle assembleDebug --stacktrace
 

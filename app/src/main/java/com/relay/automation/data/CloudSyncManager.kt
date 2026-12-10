@@ -1,7 +1,7 @@
 package com.relay.automation.data
 
 import android.content.Context
-import android.util.Base64
+import java.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -89,9 +89,9 @@ object CloudSyncManager {
         cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
         val ct = cipher.doFinal(plainJson.toByteArray(Charsets.UTF_8))
         val env = RelayEncryptedEnvelope(
-            saltB64 = Base64.encodeToString(salt, Base64.NO_WRAP),
-            ivB64 = Base64.encodeToString(iv, Base64.NO_WRAP),
-            ciphertextB64 = Base64.encodeToString(ct, Base64.NO_WRAP)
+            saltB64 = Base64.getEncoder().encodeToString(salt),
+            ivB64 = Base64.getEncoder().encodeToString(iv),
+            ciphertextB64 = Base64.getEncoder().encodeToString(ct)
         )
         return json.encodeToString(env)
     }
@@ -99,9 +99,9 @@ object CloudSyncManager {
     fun decryptFromEnvelope(rawEnvelope: String, passphrase: String): String {
         if (passphrase.length < 4) throw IllegalArgumentException("Passphrase must be at least 4 characters")
         val env = json.decodeFromString<RelayEncryptedEnvelope>(rawEnvelope)
-        val salt = Base64.decode(env.saltB64, Base64.DEFAULT)
-        val iv = Base64.decode(env.ivB64, Base64.DEFAULT)
-        val ct = Base64.decode(env.ciphertextB64, Base64.DEFAULT)
+        val salt = Base64.getDecoder().decode(env.saltB64.trim())
+        val iv = Base64.getDecoder().decode(env.ivB64.trim())
+        val ct = Base64.getDecoder().decode(env.ciphertextB64.trim())
         val key = deriveKey(passphrase, salt)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))

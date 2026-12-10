@@ -102,7 +102,7 @@ class OverlaySceneService : Service() {
     companion object {
         fun show(context: Context, title: String, body: String, buttonLabel: String, buttonWorkflowId: String) {
             if (!Settings.canDrawOverlays(context)) {
-                throw SecurityException("Grant Display Over Other Apps permission in Console")
+                throw SecurityException("Grant Display Over Other Apps permission in Settings")
             }
             val intent = Intent(context, OverlaySceneService::class.java).apply {
                 putExtra("title", title)

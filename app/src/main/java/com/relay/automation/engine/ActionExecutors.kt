@@ -86,7 +86,7 @@ class ActionExecutors(
         is ActionBlock.SetDnd -> {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (!nm.isNotificationPolicyAccessGranted) {
-                throw SecurityException("Grant Do Not Disturb Access in Console")
+                throw SecurityException("Grant Do Not Disturb Access in Settings")
             }
             val filter = when (block.mode.uppercase(Locale.US)) {
                 "OFF" -> NotificationManager.INTERRUPTION_FILTER_ALL
@@ -331,7 +331,7 @@ class ActionExecutors(
         // --- Phase 2: Accessibility, Notification Listener, Shizuku ---
         is ActionBlock.UiTap -> {
             val svc = RelayAccessibilityService.instance
-                ?: throw IllegalStateException("Enable Relay Accessibility Service in Console")
+                ?: throw IllegalStateException("Enable Relay Accessibility Service in Settings")
             val ok = if (block.matchText.isNotBlank()) {
                 svc.clickByText(ExpressionResolver.resolve(block.matchText, ctx))
             } else {
@@ -342,25 +342,25 @@ class ActionExecutors(
 
         is ActionBlock.UiSwipe -> {
             val svc = RelayAccessibilityService.instance
-                ?: throw IllegalStateException("Enable Relay Accessibility Service in Console")
+                ?: throw IllegalStateException("Enable Relay Accessibility Service in Settings")
             TypedValue.Bool(svc.performSwipe(block.startX, block.startY, block.endX, block.endY, block.durationMs))
         }
 
         is ActionBlock.UiReadText -> {
             val svc = RelayAccessibilityService.instance
-                ?: throw IllegalStateException("Enable Relay Accessibility Service in Console")
+                ?: throw IllegalStateException("Enable Relay Accessibility Service in Settings")
             TypedValue.Text(svc.readVisibleScreenText())
         }
 
         is ActionBlock.UiGlobalAction -> {
             val svc = RelayAccessibilityService.instance
-                ?: throw IllegalStateException("Enable Relay Accessibility Service in Console")
+                ?: throw IllegalStateException("Enable Relay Accessibility Service in Settings")
             TypedValue.Bool(svc.performNamedGlobalAction(block.action))
         }
 
         is ActionBlock.NotificationAction -> {
             val listener = RelayNotificationListener.instance
-                ?: throw IllegalStateException("Enable Relay Notification Access in Console")
+                ?: throw IllegalStateException("Enable Relay Notification Access in Settings")
             val reply = ExpressionResolver.resolve(block.replyTextExpr, ctx)
             val count = if (reply.isNotBlank()) {
                 listener.replyToMatching(block.packageFilter, reply)

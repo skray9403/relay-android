@@ -68,6 +68,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_21
     }
 
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
+
     buildFeatures {
         compose = true
         viewBinding = false
@@ -109,4 +113,6 @@ dependencies {
     implementation(libs.shizuku.provider)
     implementation(libs.rhino)
     implementation(libs.mlkit.text.recognition)
+
+    testImplementation("junit:junit:4.13.2")
 }
