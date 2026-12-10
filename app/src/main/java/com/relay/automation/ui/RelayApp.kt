@@ -46,9 +46,9 @@ import com.relay.automation.ui.screens.WorkflowEditorScreen
 import kotlinx.coroutines.launch
 
 enum class RelayTab(val label: String) {
-    RELAYS("Relays"),
+    RELAYS("Rules"),
     GALLERY("Gallery"),
-    CONSOLE("Console")
+    CONSOLE("Settings")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

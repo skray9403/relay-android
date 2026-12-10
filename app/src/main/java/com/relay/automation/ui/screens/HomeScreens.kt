@@ -1,7 +1,6 @@
 package com.relay.automation.ui.screens
 
 import android.Manifest
-import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -14,7 +13,6 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -32,628 +30,439 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import androidx.core.content.pm.ShortcutInfoCompat
-import androidx.core.content.pm.ShortcutManagerCompat
-import androidx.core.graphics.drawable.IconCompat
-import com.relay.automation.backend.*
-import com.relay.automation.data.CloudSyncManager
-import com.relay.automation.data.StarterGallery
+import com.relay.automation.backend.CloudSyncManager
+import com.relay.automation.backend.PermissionChecks
+import com.relay.automation.backend.PinnedShortcutHelper
+import com.relay.automation.backend.StarterGallery
+import com.relay.automation.backend.TileBindings
 import com.relay.automation.model.*
-import com.relay.automation.ui.MainActivity
 import com.relay.automation.ui.components.RelaySegmentedRow
-import com.relay.automation.ui.components.SectionHeaderLabel
-import com.relay.automation.ui.components.SignalPillBadge
+import com.relay.automation.ui.components.SegmentPosition
 import com.relay.automation.ui.components.segmentPosition
-import com.relay.automation.ui.components.toShape
 import com.relay.automation.ui.theme.RelayMonoStyle
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private enum class RelayFilter(val label: String) {
+private enum class RuleFilter(val label: String) {
     ALL("All"),
-    AUTO("Auto"),
+    AUTO("Automatic"),
     SHORTCUTS("Shortcuts")
 }
 
 private enum class GalleryCategory(val label: String) {
     ALL("All"),
     SHORTCUTS("Shortcuts"),
-    BRIDGES("Termux & Bridges"),
-    CONNECTIVITY("Connectivity"),
-    POWER("Battery & Power")
+    POWER("Power"),
+    BRIDGES("Bridges"),
+    CONNECTIVITY("Connectivity")
 }
 
 private data class GalleryItem(
     val workflow: Workflow,
     val category: GalleryCategory,
-    val backendBadge: String,
-    val pipelineSummary: String
+    val icon: ImageVector
 )
 
+private enum class SettingsSheet {
+    ACTIVITY,
+    PERMISSIONS,
+    QS_TILES,
+    VARIABLES_SYNC
+}
+
 // ============================================================================
-// TAB 1: RELAYS (SIGNAL SWITCHBOARD)
+// TAB 1: RULES (Google Pixel Rules-inspired calm, airy list)
 // ============================================================================
 @Composable
 fun RelaysScreen(
     workflows: List<Workflow>,
     selectedWorkflowId: String?,
     onToggle: (String, Boolean) -> Unit,
-    onEdit: (Workflow) -> Unit,
     onRun: suspend (Workflow) -> ExecutionLog,
-    onOpenGallery: () -> Unit,
-    onOpenConsole: () -> Unit,
-    bottomContentPadding: Dp = 96.dp
+    onEdit: (Workflow) -> Unit,
+    onNavigateToConsole: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var filter by rememberSaveable { mutableStateOf(RelayFilter.ALL) }
-    var searchOpen by rememberSaveable { mutableStateOf(false) }
-    var query by rememberSaveable { mutableStateOf("") }
-    var runningIds by remember { mutableStateOf(setOf<String>()) }
-    var lastLatencyMs by remember { mutableStateOf(mapOf<String, Pair<Boolean, Long>>()) }
 
-    val quickRunList = remember(workflows) {
-        workflows.filter {
-            it.kind == WorkflowKind.SHORTCUT ||
-                it.triggers.any { t -> t is TriggerSpec.Manual || t is TriggerSpec.QuickTile }
-        }
-    }
+    var filter by rememberSaveable { mutableStateOf(RuleFilter.ALL) }
+    var searchExpanded by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var runningId by remember { mutableStateOf<String?>(null) }
 
-    val filtered = remember(workflows, filter, query) {
+    val filtered = remember(workflows, filter, searchQuery) {
         workflows.filter { wf ->
             val matchesFilter = when (filter) {
-                RelayFilter.ALL -> true
-                RelayFilter.AUTO -> wf.kind == WorkflowKind.RULE || wf.kind == WorkflowKind.MACRO
-                RelayFilter.SHORTCUTS -> wf.kind == WorkflowKind.SHORTCUT
+                RuleFilter.ALL -> true
+                RuleFilter.AUTO -> wf.kind == WorkflowKind.RULE
+                RuleFilter.SHORTCUTS -> wf.kind != WorkflowKind.RULE
             }
-            val q = query.trim()
-            val matchesQuery = q.isEmpty() ||
+            val q = searchQuery.trim()
+            val matchesSearch = q.isEmpty() ||
                 wf.name.contains(q, ignoreCase = true) ||
-                wf.description.contains(q, ignoreCase = true) ||
-                wf.triggers.any { it.summary.contains(q, ignoreCase = true) } ||
-                wf.actions.any { it.label.contains(q, ignoreCase = true) }
-            matchesFilter && matchesQuery
+                wf.description.contains(q, ignoreCase = true)
+            matchesFilter && matchesSearch
         }
     }
 
-    val armedList = remember(filtered) { filtered.filter { it.enabled } }
-    val pausedList = remember(filtered) { filtered.filter { !it.enabled } }
-    val totalArmed = remember(workflows) { workflows.count { it.enabled } }
-
-    fun triggerRun(wf: Workflow) {
-        if (wf.id in runningIds) return
-        runningIds = runningIds + wf.id
-        scope.launch {
-            val started = System.currentTimeMillis()
-            val log = onRun(wf)
-            val elapsed = log.traces.sumOf { it.durationMs }.takeIf { it > 0 }
-                ?: (System.currentTimeMillis() - started).coerceAtLeast(1L)
-            runningIds = runningIds - wf.id
-            lastLatencyMs = lastLatencyMs + (wf.id to (log.success to elapsed))
-            delay(4500)
-            lastLatencyMs = lastLatencyMs - wf.id
-        }
-    }
+    val activeRules = remember(filtered) { filtered.filter { it.enabled } }
+    val pausedRules = remember(filtered) { filtered.filter { !it.enabled } }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomContentPadding),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        modifier = modifier
+            .fillMaxSize()
+            .statusBarsPadding(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 140.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        // Floating pill top chrome
+        // Pixel Settings large calm header (no floating pill chrome)
         item(key = "header") {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            Column(modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp)) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = "Relay",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        SignalPillBadge(
-                            text = "$totalArmed armed",
-                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                            monospace = true
+                    Text(
+                        text = "Rules",
+                        style = MaterialTheme.typography.displaySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    IconButton(onClick = {
+                        searchExpanded = !searchExpanded
+                        if (!searchExpanded) searchQuery = ""
+                    }) {
+                        Icon(
+                            imageVector = if (searchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
+                            contentDescription = if (searchExpanded) "Close search" else "Search rules",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    IconButton(
-                        onClick = {
-                            searchOpen = !searchOpen
-                            if (!searchOpen) query = ""
-                        },
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (searchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
-                            contentDescription = if (searchOpen) "Close search" else "Search relays"
+                }
+
+                AnimatedVisibility(visible = searchExpanded) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Search rules") },
+                        singleLine = true,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 12.dp)
+                    )
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    RuleFilter.entries.forEach { option ->
+                        FilterChip(
+                            selected = filter == option,
+                            onClick = { filter = option },
+                            label = { Text(option.label) }
                         )
                     }
                 }
             }
         }
 
-        if (searchOpen) {
-            item(key = "search_field") {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text("Search relays, triggers, or actions") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(20.dp),
-                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                    modifier = Modifier.fillMaxWidth()
+        if (filtered.isEmpty()) {
+            item(key = "empty") {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = if (searchQuery.isNotBlank()) "No matching rules" else "No rules yet",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = "Tap + to create a rule, or pick a ready-made template from Gallery.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        if (activeRules.isNotEmpty()) {
+            itemsIndexed(activeRules, key = { _, wf -> "active_${wf.id}" }) { index, wf ->
+                val isShortcut = wf.kind != WorkflowKind.RULE
+                val isRunning = runningId == wf.id
+                PixelRuleRow(
+                    workflow = wf,
+                    position = segmentPosition(index, activeRules.size),
+                    selected = selectedWorkflowId == wf.id,
+                    isShortcut = isShortcut,
+                    isRunning = isRunning,
+                    onClick = { onEdit(wf) },
+                    onToggle = { onToggle(wf.id, it) },
+                    onRun = {
+                        if (runningId == null) {
+                            runningId = wf.id
+                            scope.launch {
+                                onRun(wf)
+                                runningId = null
+                            }
+                        }
+                    }
                 )
             }
         }
 
-        // Connected 3-segment filter bar
-        item(key = "filter_bar") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                RelayFilter.entries.forEachIndexed { idx, f ->
-                    val selected = filter == f
-                    val shape = when (idx) {
-                        0 -> RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp, topEnd = 6.dp, bottomEnd = 6.dp)
-                        RelayFilter.entries.lastIndex -> RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 20.dp, bottomEnd = 20.dp)
-                        else -> RoundedCornerShape(6.dp)
-                    }
-                    Surface(
-                        shape = shape,
-                        color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-                        contentColor = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(shape)
-                            .clickable { filter = f }
-                    ) {
-                        Box(
-                            modifier = Modifier.padding(vertical = 10.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = f.label,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                            )
-                        }
-                    }
-                }
+        if (pausedRules.isNotEmpty()) {
+            item(key = "paused_label") {
+                Text(
+                    text = "Paused",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(start = 8.dp, top = 20.dp, bottom = 8.dp)
+                )
             }
-        }
-
-        // Quick Run Strip
-        if (quickRunList.isNotEmpty() && query.isBlank()) {
-            item(key = "quick_run_header") {
-                SectionHeaderLabel(title = "Quick run", count = quickRunList.size)
-            }
-            item(key = "quick_run_strip") {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(quickRunList, key = { "qr_${it.id}" }) { wf ->
-                        val isRunning = wf.id in runningIds
-                        val lastResult = lastLatencyMs[wf.id]
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            modifier = Modifier
-                                .width(196.dp)
-                                .clip(RoundedCornerShape(20.dp))
-                                .clickable { onEdit(wf) }
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = if (lastResult != null) {
-                                            if (lastResult.first) MaterialTheme.colorScheme.tertiaryContainer
-                                            else MaterialTheme.colorScheme.errorContainer
-                                        } else MaterialTheme.colorScheme.primaryContainer,
-                                        modifier = Modifier
-                                            .size(40.dp)
-                                            .clip(CircleShape)
-                                            .clickable { triggerRun(wf) }
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            when {
-                                                isRunning -> CircularProgressIndicator(
-                                                    modifier = Modifier.size(18.dp),
-                                                    strokeWidth = 2.dp
-                                                )
-                                                lastResult != null -> Icon(
-                                                    imageVector = if (lastResult.first) Icons.Rounded.Check else Icons.Rounded.PriorityHigh,
-                                                    contentDescription = "Run result",
-                                                    tint = if (lastResult.first) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onErrorContainer,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                                else -> Icon(
-                                                    imageVector = Icons.Rounded.PlayArrow,
-                                                    contentDescription = "Run ${wf.name}",
-                                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                    modifier = Modifier.size(22.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        if (lastResult != null) {
-                                            SignalPillBadge(
-                                                text = "${lastResult.second}ms",
-                                                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                                                contentColor = MaterialTheme.colorScheme.onSurface,
-                                                monospace = true
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = { pinWorkflowShortcut(context, wf) },
-                                            modifier = Modifier.size(30.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.Rounded.PushPin,
-                                                contentDescription = "Pin to home screen",
-                                                modifier = Modifier.size(16.dp),
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                }
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = wf.name,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "${wf.actions.size} step${if (wf.actions.size == 1) "" else "s"} · ${wf.kind.name.lowercase().replaceFirstChar { it.uppercase() }}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1
-                                    )
-                                }
+            itemsIndexed(pausedRules, key = { _, wf -> "paused_${wf.id}" }) { index, wf ->
+                val isShortcut = wf.kind != WorkflowKind.RULE
+                val isRunning = runningId == wf.id
+                PixelRuleRow(
+                    workflow = wf,
+                    position = segmentPosition(index, pausedRules.size),
+                    selected = selectedWorkflowId == wf.id,
+                    isShortcut = isShortcut,
+                    isRunning = isRunning,
+                    onClick = { onEdit(wf) },
+                    onToggle = { onToggle(wf.id, it) },
+                    onRun = {
+                        if (runningId == null) {
+                            runningId = wf.id
+                            scope.launch {
+                                onRun(wf)
+                                runningId = null
                             }
                         }
                     }
-                }
-            }
-        }
-
-        // Empty state
-        if (filtered.isEmpty()) {
-            item(key = "empty_state") {
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            Icons.Rounded.Bolt,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(32.dp)
-                        )
-                        Text(
-                            text = if (query.isNotBlank()) "No relays match \"$query\"" else "No relays yet",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Text(
-                            text = "Start from a ready-made recipe in Gallery or tap New relay.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        FilledTonalButton(onClick = onOpenGallery) {
-                            Text("Browse gallery")
-                        }
-                    }
-                }
-            }
-        }
-
-        // Armed relays section
-        if (armedList.isNotEmpty()) {
-            item(key = "armed_header") {
-                SectionHeaderLabel(title = "Armed", count = armedList.size)
-            }
-            item(key = "armed_group") {
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    armedList.forEachIndexed { idx, wf ->
-                        val missingPerm = remember(wf) { missingPermissionLabel(context, wf) }
-                        val triggerText = wf.triggers.joinToString(" · ") { it.summary }.ifBlank { "Manual" }
-                        val actionCount = "${wf.actions.size} action${if (wf.actions.size == 1) "" else "s"}"
-                        RelaySegmentedRow(
-                            title = wf.name,
-                            subtitle = "$triggerText  ->  $actionCount",
-                            position = segmentPosition(idx, armedList.size),
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                            selected = wf.id == selectedWorkflowId,
-                            indicatorColor = if (missingPerm != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
-                            supportingExtra = if (wf.constraints.isNotEmpty() || missingPerm != null) {
-                                {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        if (wf.constraints.isNotEmpty()) {
-                                            SignalPillBadge(
-                                                text = "${wf.constraints.size} guard${if (wf.constraints.size == 1) "" else "s"}",
-                                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        if (missingPerm != null) {
-                                            SignalPillBadge(
-                                                text = "Needs $missingPerm",
-                                                containerColor = MaterialTheme.colorScheme.errorContainer,
-                                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .clickable(onClick = onOpenConsole)
-                                            )
-                                        }
-                                    }
-                                }
-                            } else null,
-                            trailing = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    IconButton(
-                                        onClick = { triggerRun(wf) },
-                                        modifier = Modifier.size(36.dp)
-                                    ) {
-                                        if (wf.id in runningIds) {
-                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                        } else {
-                                            Icon(Icons.Rounded.PlayArrow, contentDescription = "Run ${wf.name}")
-                                        }
-                                    }
-                                    Switch(
-                                        checked = wf.enabled,
-                                        onCheckedChange = { onToggle(wf.id, it) }
-                                    )
-                                }
-                            },
-                            onClick = { onEdit(wf) }
-                        )
-                    }
-                }
-            }
-        }
-
-        // Paused relays section
-        if (pausedList.isNotEmpty()) {
-            item(key = "paused_header") {
-                SectionHeaderLabel(title = "Paused", count = pausedList.size)
-            }
-            item(key = "paused_group") {
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    pausedList.forEachIndexed { idx, wf ->
-                        val triggerText = wf.triggers.joinToString(" · ") { it.summary }.ifBlank { "Manual" }
-                        RelaySegmentedRow(
-                            title = wf.name,
-                            subtitle = "$triggerText  ->  ${wf.actions.size} ${if (wf.actions.size == 1) "action" else "actions"}",
-                            position = segmentPosition(idx, pausedList.size),
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                            selected = wf.id == selectedWorkflowId,
-                            trailing = {
-                                Switch(
-                                    checked = wf.enabled,
-                                    onCheckedChange = { onToggle(wf.id, it) }
-                                )
-                            },
-                            onClick = { onEdit(wf) }
-                        )
-                    }
-                }
+                )
             }
         }
     }
 }
 
+@Composable
+private fun PixelRuleRow(
+    workflow: Workflow,
+    position: SegmentPosition,
+    selected: Boolean,
+    isShortcut: Boolean,
+    isRunning: Boolean,
+    onClick: () -> Unit,
+    onToggle: (Boolean) -> Unit,
+    onRun: () -> Unit
+) {
+    val summary = remember(workflow.triggers, workflow.actions, isShortcut) {
+        val count = "${workflow.actions.size} ${if (workflow.actions.size == 1) "action" else "actions"}"
+        if (isShortcut) {
+            "Shortcut · $count"
+        } else {
+            val trigger = workflow.triggers.firstOrNull()?.label ?: "Manual"
+            "$trigger · $count"
+        }
+    }
+    val icon = remember(workflow.triggers, isShortcut) {
+        when {
+            isShortcut -> Icons.Rounded.PlayCircleOutline
+            workflow.triggers.any { it is TriggerSpec.WifiConnected } -> Icons.Rounded.Wifi
+            workflow.triggers.any { it is TriggerSpec.ChargingState || it is TriggerSpec.BatteryLevel } -> Icons.Rounded.BatteryChargingFull
+            workflow.triggers.any { it is TriggerSpec.TimeSchedule } -> Icons.Rounded.Schedule
+            workflow.triggers.any { it is TriggerSpec.BluetoothDevice } -> Icons.Rounded.Bluetooth
+            workflow.triggers.any { it is TriggerSpec.GeofenceArea } -> Icons.Rounded.LocationOn
+            else -> Icons.Rounded.Bolt
+        }
+    }
+
+    RelaySegmentedRow(
+        title = workflow.name,
+        subtitle = summary,
+        position = position,
+        selected = selected,
+        containerColor = if (workflow.enabled) {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLowest
+        },
+        leading = {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (workflow.enabled) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            )
+        },
+        trailing = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                VerticalDivider(
+                    modifier = Modifier
+                        .height(28.dp)
+                        .padding(end = 12.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant
+                )
+                if (isShortcut) {
+                    IconButton(onClick = onRun) {
+                        if (isRunning) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = "Run ${workflow.name}",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                } else {
+                    Switch(
+                        checked = workflow.enabled,
+                        onCheckedChange = onToggle
+                    )
+                }
+            }
+        },
+        onClick = onClick
+    )
+}
+
 // ============================================================================
-// TAB 2: GALLERY (CURATED RECIPES + STARTER GALLERY)
+// TAB 2: GALLERY (Clean Pixel list + step preview sheet on tap)
 // ============================================================================
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GalleryScreen(
-    installedWorkflows: List<Workflow>,
+    existingIds: Set<String>,
     onInstallTemplate: (Workflow) -> Unit,
-    bottomContentPadding: Dp = 96.dp
+    modifier: Modifier = Modifier
 ) {
-    var selectedCategory by rememberSaveable { mutableStateOf(GalleryCategory.ALL) }
-    var expandedGalleryId by rememberSaveable { mutableStateOf<String?>(null) }
-
     val catalog = remember { buildGalleryCatalog() }
-    val filtered = remember(catalog, selectedCategory) {
+    var selectedCategory by rememberSaveable { mutableStateOf(GalleryCategory.ALL) }
+    var previewItem by remember { mutableStateOf<GalleryItem?>(null) }
+
+    val visibleItems = remember(catalog, selectedCategory) {
         if (selectedCategory == GalleryCategory.ALL) catalog
         else catalog.filter { it.category == selectedCategory }
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomContentPadding),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        modifier = modifier
+            .fillMaxSize()
+            .statusBarsPadding(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 140.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        item(key = "gallery_header") {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "Gallery",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    SignalPillBadge(
-                        text = "${catalog.size} recipes",
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        monospace = true
-                    )
+        item(key = "header") {
+            Column(modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp)) {
+                Text(
+                    text = "Gallery",
+                    style = MaterialTheme.typography.displaySmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Ready-made rules you can add in one tap",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(14.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(GalleryCategory.entries, key = { it.name }) { cat ->
+                        FilterChip(
+                            selected = selectedCategory == cat,
+                            onClick = { selectedCategory = cat },
+                            label = { Text(cat.label) }
+                        )
+                    }
                 }
             }
         }
 
-        item(key = "gallery_chips") {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(GalleryCategory.entries, key = { it.name }) { cat ->
-                    FilterChip(
-                        selected = selectedCategory == cat,
-                        onClick = { selectedCategory = cat },
-                        label = { Text(cat.label) }
+        itemsIndexed(visibleItems, key = { _, item -> item.workflow.id }) { index, item ->
+            val installed = existingIds.contains(item.workflow.id)
+            RelaySegmentedRow(
+                title = item.workflow.name,
+                subtitle = item.workflow.description,
+                position = segmentPosition(index, visibleItems.size),
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                leading = {
+                    Icon(
+                        imageVector = item.icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                },
+                trailing = {
+                    FilledTonalButton(
+                        onClick = { onInstallTemplate(item.workflow) },
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)
+                    ) {
+                        Text(if (installed) "Added" else "Add")
+                    }
+                },
+                onClick = { previewItem = item }
+            )
+        }
+    }
+
+    previewItem?.let { item ->
+        val installed = existingIds.contains(item.workflow.id)
+        ModalBottomSheet(onDismissRequest = { previewItem = null }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp, vertical = 8.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(item.workflow.name, style = MaterialTheme.typography.titleLarge)
+                Text(
+                    text = item.workflow.description,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Text(
+                    text = "Steps (${item.workflow.actions.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                item.workflow.actions.forEachIndexed { idx, act ->
+                    Text(
+                        text = "${idx + 1}. ${act.label}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
-            }
-        }
-
-        items(filtered, key = { it.workflow.id }) { item ->
-            val installed = installedWorkflows.any { it.id == item.workflow.id }
-            val isExpanded = expandedGalleryId == item.workflow.id
-            Surface(
-                onClick = { expandedGalleryId = if (isExpanded) null else item.workflow.id },
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                Spacer(Modifier.height(4.dp))
+                Button(
+                    onClick = {
+                        onInstallTemplate(item.workflow)
+                        previewItem = null
+                    },
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = item.workflow.name,
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        SignalPillBadge(
-                            text = item.backendBadge,
-                            containerColor = when (item.backendBadge) {
-                                "Termux" -> MaterialTheme.colorScheme.tertiaryContainer
-                                "Shizuku" -> MaterialTheme.colorScheme.secondaryContainer
-                                else -> MaterialTheme.colorScheme.surfaceContainerHigh
-                            },
-                            contentColor = when (item.backendBadge) {
-                                "Termux" -> MaterialTheme.colorScheme.onTertiaryContainer
-                                "Shizuku" -> MaterialTheme.colorScheme.onSecondaryContainer
-                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                        )
-                    }
-
-                    Text(
-                        text = item.workflow.description,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = if (isExpanded) 10 else 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    AnimatedVisibility(visible = isExpanded) {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.padding(top = 4.dp)
-                        ) {
-                            item.workflow.actions.forEachIndexed { idx, act ->
-                                Text(
-                                    text = "${idx + 1}. ${act.label}",
-                                    style = RelayMonoStyle,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = item.pipelineSummary,
-                            style = RelayMonoStyle,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "${item.workflow.actions.size} ${if (item.workflow.actions.size == 1) "action" else "actions"}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        FilledTonalButton(
-                            onClick = { onInstallTemplate(item.workflow) },
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (installed) Icons.Rounded.Refresh else Icons.Rounded.Add,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (installed) "Re-install" else "Add")
-                        }
-                    }
+                    Text(if (installed) "Re-install rule" else "Add rule")
                 }
             }
         }
@@ -661,857 +470,588 @@ fun GalleryScreen(
 }
 
 // ============================================================================
-// TAB 3: CONSOLE (3-TIER CAPABILITIES, QS TILES, VARS, SYNC, MINI SPINE TRACES)
+// TAB 3: SETTINGS (Pure Pixel Settings hub — 4 clean rows opening sheets)
 // ============================================================================
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ConsoleScreen(
     workflows: List<Workflow>,
-    variables: List<VariableEntry>,
+    variables: List<GlobalVariable>,
     logs: List<ExecutionLog>,
-    onBindQuickTile: (Int, String) -> Unit,
     onSetVariable: (String, String, Boolean) -> Unit,
     onDeleteVariable: (String) -> Unit,
     onClearLogs: () -> Unit,
     onExportJson: () -> String,
-    onImportJson: (String) -> Unit,
-    bottomContentPadding: Dp = 96.dp
+    onImportJson: (String) -> Int,
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var newVarKey by remember { mutableStateOf("") }
-    var newVarVal by remember { mutableStateOf("") }
-    var showImportDialog by remember { mutableStateOf(false) }
-    var importText by remember { mutableStateOf("") }
-    var expandedLogIds by remember { mutableStateOf(setOf<String>()) }
-    var permTick by remember { mutableIntStateOf(0) }
-    var bindingTileSlot by remember { mutableStateOf<Int?>(null) }
-    var syncCfg by remember { mutableStateOf(CloudSyncManager.loadConfig(context)) }
-    var syncBusy by remember { mutableStateOf(false) }
-    var showSyncForm by rememberSaveable { mutableStateOf(false) }
-    var showSyncTools by rememberSaveable { mutableStateOf(syncCfg.target.isNotBlank()) }
-    val localIp = remember { readLocalWifiIp(context) }
+
+    var activeSheet by remember { mutableStateOf<SettingsSheet?>(null) }
+    var permRefreshTick by remember { mutableIntStateOf(0) }
+    var tileTick by remember { mutableIntStateOf(0) }
 
     val runtimePermLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { permTick++ }
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { permRefreshTick++ }
 
-    val exportEncryptedLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/octet-stream")
-    ) { uri ->
-        if (uri != null) {
-            runCatching {
-                val enc = CloudSyncManager.encryptToEnvelope(onExportJson(), syncCfg.passphrase)
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(enc.toByteArray(Charsets.UTF_8))
-                }
-            }.onSuccess {
-                Toast.makeText(context, "Exported encrypted .relay.enc", Toast.LENGTH_SHORT).show()
-            }.onFailure { err ->
-                Toast.makeText(context, "Encrypted export failed: ${err.message}", Toast.LENGTH_LONG).show()
-            }
-        }
+    val calendarOk = remember(permRefreshTick) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
     }
-
-    val importEncryptedLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            runCatching {
-                val raw = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
-                CloudSyncManager.decryptFromEnvelope(raw, syncCfg.passphrase)
-            }.onSuccess { plain ->
-                if (plain.isNotBlank()) onImportJson(plain)
-            }.onFailure { err ->
-                Toast.makeText(context, "Decrypt/import failed: ${err.message}", Toast.LENGTH_LONG).show()
-            }
-        }
-    }
-
-    val exportFileLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json")
-    ) { uri ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(onExportJson().toByteArray(Charsets.UTF_8))
-                }
-            }.onSuccess {
-                Toast.makeText(context, "Exported .relay backup file", Toast.LENGTH_SHORT).show()
-            }.onFailure { err ->
-                Toast.makeText(context, "Export failed: ${err.message}", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
-    val importFileLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
-            }.onSuccess { raw ->
-                if (raw.isNotBlank()) onImportJson(raw)
-            }.onFailure { err ->
-                Toast.makeText(context, "Import failed: ${err.message}", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
-    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-    val hasDnd = nm.isNotificationPolicyAccessGranted
-    val hasWriteSettings = Settings.System.canWrite(context)
-    val hasOverlay = Settings.canDrawOverlays(context)
-    val hasAccessibility = RelayAccessibilityService.instance != null
-    val hasNotifListener = RelayNotificationListener.instance != null
-    val hasShizuku = ShizukuBackend.hasPermission()
-    val plugins = remember { TaskerPluginHost.discoverPlugins(context) }
-
-    val hasCalendar = remember(permTick) {
-        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED
-    }
-    val hasContacts = remember(permTick) {
+    val contactsOk = remember(permRefreshTick) {
         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
     }
-    val hasLocation = remember(permTick) {
+    val locationOk = remember(permRefreshTick) {
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
     }
-    val hasNotifPerm = remember(permTick) {
-        Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    val notifPostOk = remember(permRefreshTick) {
+        Build.VERSION.SDK_INT < 33 ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
     }
-    val hasTermuxPerm = remember(permTick) {
-        ContextCompat.checkSelfPermission(context, TermuxBridge.PERMISSION_RUN_COMMAND) == PackageManager.PERMISSION_GRANTED
+    val dndOk = remember(permRefreshTick) { PermissionChecks.hasDndAccess(context) }
+    val writeSettingsOk = remember(permRefreshTick) { PermissionChecks.hasWriteSettings(context) }
+    val a11yOk = remember(permRefreshTick) { PermissionChecks.hasAccessibility(context) }
+    val notifListenerOk = remember(permRefreshTick) { PermissionChecks.hasNotificationListener(context) }
+    val overlayOk = remember(permRefreshTick) { PermissionChecks.hasOverlay(context) }
+    val shizukuOk = remember(permRefreshTick) { PermissionChecks.hasShizuku() }
+    val termuxOk = remember(permRefreshTick) { PermissionChecks.hasTermuxRunCommand(context) }
+
+    val activePermCount = listOf(
+        calendarOk, contactsOk, locationOk, notifPostOk, dndOk, writeSettingsOk,
+        a11yOk, notifListenerOk, overlayOk, shizukuOk, termuxOk
+    ).count { it }
+
+    val boundTileCount = remember(tileTick) {
+        (1..3).count { TileBindings.getBoundWorkflowId(context, it) != null }
     }
-    val isInstalled = { pkg: String ->
-        runCatching { context.packageManager.getPackageInfo(pkg, 0); true }.getOrDefault(false)
+
+    var syncCfg by remember { mutableStateOf(CloudSyncManager.loadConfig(context)) }
+    val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+
+    val activitySubtitle = remember(logs) {
+        val latest = logs.firstOrNull()
+        if (latest == null) "No runs yet"
+        else "${logs.size} recent · Last at ${timeFmt.format(Date(latest.timestampMs))}"
     }
-    val hasTermuxApp = remember { isInstalled("com.termux") }
-    val hasMacroDroidApp = remember { isInstalled("com.arlosoft.macrodroid") }
-    val hasTaskerApp = remember { isInstalled("net.dinglisch.android.taskerm") }
-
-    val tier1Items = listOf(
-        Triple("Calendar access", hasCalendar) {
-            runtimePermLauncher.launch(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR))
-        },
-        Triple("Contacts access", hasContacts) {
-            runtimePermLauncher.launch(arrayOf(Manifest.permission.READ_CONTACTS))
-        },
-        Triple("Location & GPS", hasLocation) {
-            runtimePermLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-        },
-        Triple("Notifications", hasNotifPerm) {
-            if (Build.VERSION.SDK_INT >= 33) {
-                runtimePermLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
-            }
-        },
-        Triple("Do Not Disturb policy", hasDnd) {
-            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
-        },
-        Triple("Modify system settings", hasWriteSettings) {
-            context.startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${context.packageName}")))
-        }
-    )
-
-    val tier2Items = listOf(
-        Triple("Accessibility UI engine", hasAccessibility) {
-            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        },
-        Triple("Notification listener", hasNotifListener) {
-            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-        },
-        Triple("Floating overlay scenes", hasOverlay) {
-            context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
-        }
-    )
-
-    val tier3Items = listOf(
-        Triple("Shizuku privileged shell", hasShizuku) {
-            ShizukuBackend.requestPermission()
-        },
-        Triple("Termux RUN_COMMAND", hasTermuxPerm) {
-            runtimePermLauncher.launch(arrayOf(TermuxBridge.PERMISSION_RUN_COMMAND))
-        }
-    )
+    val syncSubtitle = remember(variables, syncCfg) {
+        val v = "${variables.size} ${if (variables.size == 1) "variable" else "variables"}"
+        val s = if (syncCfg.target.isBlank()) "Local backup" else "${syncCfg.provider} sync"
+        "$v · $s"
+    }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomContentPadding),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        modifier = modifier
+            .fillMaxSize()
+            .statusBarsPadding(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 140.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        // Floating pill header
-        item(key = "console_header") {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "Console",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    SignalPillBadge(
-                        text = ":8765 live",
-                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                        monospace = true
-                    )
-                }
-            }
+        item(key = "header") {
+            Text(
+                text = "Settings",
+                style = MaterialTheme.typography.displaySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(bottom = 20.dp)
+            )
         }
 
-        // Section A: 3-Tier Backend Capability Matrix
-        item(key = "tier1_header") { SectionHeaderLabel("Tier 1 · Standard Android") }
-        item(key = "tier1_group") {
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                tier1Items.forEachIndexed { idx, (label, granted, action) ->
-                    CapabilityRow(
-                        label = label,
-                        granted = granted,
-                        position = segmentPosition(idx, tier1Items.size),
-                        onGrant = action
-                    )
-                }
-            }
+        item(key = "row_activity") {
+            RelaySegmentedRow(
+                title = "Activity log",
+                subtitle = activitySubtitle,
+                position = SegmentPosition.First,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                leading = { Icon(Icons.Rounded.History, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                onClick = { activeSheet = SettingsSheet.ACTIVITY }
+            )
         }
 
-        item(key = "tier2_header") { SectionHeaderLabel("Tier 2 · Assisted UI") }
-        item(key = "tier2_group") {
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                tier2Items.forEachIndexed { idx, (label, granted, action) ->
-                    CapabilityRow(
-                        label = label,
-                        granted = granted,
-                        position = segmentPosition(idx, tier2Items.size),
-                        onGrant = action
-                    )
+        item(key = "row_permissions") {
+            RelaySegmentedRow(
+                title = "Permissions & bridges",
+                subtitle = "$activePermCount of 11 enabled",
+                position = SegmentPosition.Middle,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                leading = { Icon(Icons.Rounded.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                onClick = {
+                    permRefreshTick++
+                    activeSheet = SettingsSheet.PERMISSIONS
                 }
-            }
+            )
         }
 
-        item(key = "tier3_header") { SectionHeaderLabel("Tier 3 · Privileged & bridges") }
-        item(key = "tier3_group") {
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                tier3Items.forEachIndexed { idx, (label, granted, action) ->
-                    CapabilityRow(
-                        label = label,
-                        granted = granted,
-                        position = segmentPosition(idx, tier3Items.size + 1),
-                        onGrant = action
-                    )
+        item(key = "row_tiles") {
+            RelaySegmentedRow(
+                title = "Quick Settings tiles",
+                subtitle = "$boundTileCount of 3 tiles bound",
+                position = SegmentPosition.Middle,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                leading = { Icon(Icons.Rounded.Dashboard, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                onClick = {
+                    tileTick++
+                    activeSheet = SettingsSheet.QS_TILES
                 }
-                val webhookUrl = "http://$localIp:8765/run/<id>"
-                RelaySegmentedRow(
-                    title = "Local webhook & bridges",
-                    subtitle = webhookUrl,
-                    position = segmentPosition(tier3Items.size, tier3Items.size + 1),
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    supportingExtra = {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(top = 2.dp)
-                        ) {
-                            SignalPillBadge(
-                                text = "Termux: ${if (hasTermuxApp) "Ready" else "Missing"}",
-                                containerColor = if (hasTermuxApp) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                contentColor = if (hasTermuxApp) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            SignalPillBadge(
-                                text = "MacroDroid: ${if (hasMacroDroidApp) "Ready" else "Off"}",
-                                containerColor = if (hasMacroDroidApp) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                contentColor = if (hasMacroDroidApp) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            if (hasTaskerApp || plugins.isNotEmpty()) {
-                                SignalPillBadge(
-                                    text = "Plugins: ${plugins.size}",
-                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    monospace = true
-                                )
-                            }
-                        }
-                    },
-                    trailing = {
-                        IconButton(onClick = {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("Relay Webhook URL", webhookUrl))
-                            Toast.makeText(context, "Webhook URL copied", Toast.LENGTH_SHORT).show()
-                        }) {
-                            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy webhook URL")
-                        }
-                    }
+            )
+        }
+
+        item(key = "row_vars_sync") {
+            RelaySegmentedRow(
+                title = "Variables & backup",
+                subtitle = syncSubtitle,
+                position = SegmentPosition.Last,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                leading = { Icon(Icons.Rounded.CloudDone, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                onClick = { activeSheet = SettingsSheet.VARIABLES_SYNC }
+            )
+        }
+    }
+
+    // Focused Sheets for each Settings section
+    when (activeSheet) {
+        SettingsSheet.ACTIVITY -> {
+            ModalBottomSheet(onDismissRequest = { activeSheet = null }) {
+                ActivityLogSheet(
+                    logs = logs,
+                    onClear = onClearLogs
                 )
             }
         }
-
-        // Section B: Quick Settings Tiles
-        item(key = "qs_header") { SectionHeaderLabel("Quick Settings tiles") }
-        item(key = "qs_group") {
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                listOf(1, 2, 3).forEachIndexed { idx, slot ->
-                    val bound = workflows.firstOrNull { wf ->
-                        wf.triggers.any { it is TriggerSpec.QuickTile && it.tileSlot == slot }
-                    }
-                    RelaySegmentedRow(
-                        title = "QS Tile #$slot",
-                        subtitle = bound?.name ?: "Unbound",
-                        position = segmentPosition(idx, 3),
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                        trailing = {
-                            FilledTonalButton(
-                                onClick = { bindingTileSlot = slot },
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)
-                            ) { Text(if (bound == null) "Bind" else "Change") }
-                        },
-                        onClick = { bindingTileSlot = slot }
-                    )
-                }
+        SettingsSheet.PERMISSIONS -> {
+            ModalBottomSheet(onDismissRequest = { activeSheet = null }) {
+                PermissionsSheet(
+                    context = context,
+                    calendarOk = calendarOk,
+                    contactsOk = contactsOk,
+                    locationOk = locationOk,
+                    notifPostOk = notifPostOk,
+                    dndOk = dndOk,
+                    writeSettingsOk = writeSettingsOk,
+                    a11yOk = a11yOk,
+                    notifListenerOk = notifListenerOk,
+                    overlayOk = overlayOk,
+                    shizukuOk = shizukuOk,
+                    termuxOk = termuxOk,
+                    onRequestPerms = { runtimePermLauncher.launch(it) }
+                )
             }
         }
-
-        // Section C: Global Variables
-        item(key = "vars_header") { SectionHeaderLabel("Global variables (%var)", count = variables.size) }
-        item(key = "vars_card") {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = newVarKey,
-                            onValueChange = { newVarKey = it },
-                            label = { Text("Key") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedTextField(
-                            value = newVarVal,
-                            onValueChange = { newVarVal = it },
-                            label = { Text("Value") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilledTonalButton(onClick = {
-                            if (newVarKey.isNotBlank()) {
-                                onSetVariable(newVarKey.trim(), newVarVal, false)
-                                newVarKey = ""
-                                newVarVal = ""
-                            }
-                        }) { Text("Set") }
-                    }
-                    variables.forEach { v ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "%${v.key} = ${if (v.isSecret) "••••" else v.value}",
-                                style = RelayMonoStyle,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(
-                                onClick = { onDeleteVariable(v.key) },
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Icon(Icons.Rounded.Delete, contentDescription = "Delete variable", modifier = Modifier.size(18.dp))
-                            }
-                        }
-                    }
-                }
+        SettingsSheet.QS_TILES -> {
+            ModalBottomSheet(onDismissRequest = { activeSheet = null }) {
+                QsTilesSheet(
+                    context = context,
+                    workflows = workflows,
+                    tileTick = tileTick,
+                    onUpdated = { tileTick++ }
+                )
             }
         }
-
-        // Section D: Encrypted Cloud Sync & Backup
-        item(key = "sync_header") {
-            SectionHeaderLabel(
-                title = "Encrypted sync & backup",
-                trailing = {
-                    TextButton(onClick = { showSyncForm = !showSyncForm }) {
-                        Text(if (showSyncForm) "Hide config" else "Configure")
-                    }
-                }
-            )
-        }
-        item(key = "sync_card") {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("AES-256-GCM cloud sync", style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                text = if (syncCfg.target.isBlank()) "Not configured · Tap Configure"
-                                else "${syncCfg.provider} · ${syncCfg.target}",
-                                style = RelayMonoStyle,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Switch(
-                            checked = syncCfg.autoSync,
-                            onCheckedChange = {
-                                syncCfg = syncCfg.copy(autoSync = it)
-                                CloudSyncManager.saveConfig(context, syncCfg)
-                            }
-                        )
-                    }
-
-                    AnimatedVisibility(visible = showSyncForm) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf("GITHUB", "WEBDAV").forEach { prov ->
-                                    FilterChip(
-                                        selected = syncCfg.provider == prov,
-                                        onClick = { syncCfg = syncCfg.copy(provider = prov) },
-                                        label = { Text(prov) }
-                                    )
-                                }
-                            }
-                            OutlinedTextField(
-                                value = syncCfg.target,
-                                onValueChange = { syncCfg = syncCfg.copy(target = it) },
-                                label = { Text(if (syncCfg.provider == "GITHUB") "GitHub repo (owner/repo)" else "WebDAV file URL") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            if (syncCfg.provider == "GITHUB") {
-                                OutlinedTextField(
-                                    value = syncCfg.filePath,
-                                    onValueChange = { syncCfg = syncCfg.copy(filePath = it) },
-                                    label = { Text("Backup file path in repo") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                            OutlinedTextField(
-                                value = syncCfg.token,
-                                onValueChange = { syncCfg = syncCfg.copy(token = it) },
-                                label = { Text(if (syncCfg.provider == "GITHUB") "GitHub PAT" else "Auth header / token") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            OutlinedTextField(
-                                value = syncCfg.passphrase,
-                                onValueChange = { syncCfg = syncCfg.copy(passphrase = it) },
-                                label = { Text("Encryption passphrase (min 4 chars)") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    }
-
-                    TextButton(
-                        onClick = { showSyncTools = !showSyncTools },
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
-                    ) {
-                        Text(if (showSyncTools) "Hide backup & export tools" else "Show backup & export tools")
-                    }
-
-                    AnimatedVisibility(visible = showSyncTools) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilledTonalButton(
-                            enabled = !syncBusy && syncCfg.target.isNotBlank(),
-                            onClick = {
-                                CloudSyncManager.saveConfig(context, syncCfg)
-                                syncBusy = true
-                                scope.launch {
-                                    val res = CloudSyncManager.pushEncryptedBackup(context, onExportJson())
-                                    syncBusy = false
-                                    Toast.makeText(
-                                        context,
-                                        res.fold(onSuccess = { it }, onFailure = { "Sync failed: ${it.message}" }),
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) { Text(if (syncBusy) "Syncing..." else "Push encrypted") }
-                        OutlinedButton(
-                            enabled = !syncBusy && syncCfg.target.isNotBlank(),
-                            onClick = {
-                                CloudSyncManager.saveConfig(context, syncCfg)
-                                syncBusy = true
-                                scope.launch {
-                                    val res = CloudSyncManager.pullEncryptedBackup(context)
-                                    syncBusy = false
-                                    res.onSuccess { plain -> onImportJson(plain) }
-                                        .onFailure { err ->
-                                            Toast.makeText(context, "Pull failed: ${err.message}", Toast.LENGTH_LONG).show()
-                                        }
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) { Text("Pull & restore") }
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = {
-                                CloudSyncManager.saveConfig(context, syncCfg)
-                                exportEncryptedLauncher.launch("relay-backup.relay.enc")
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) { Text("Save .relay.enc") }
-                        OutlinedButton(
-                            onClick = {
-                                CloudSyncManager.saveConfig(context, syncCfg)
-                                importEncryptedLauncher.launch(arrayOf("*/*"))
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) { Text("Load .relay.enc") }
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { exportFileLauncher.launch("relay-backup.relay.json") },
-                            modifier = Modifier.weight(1f)
-                        ) { Text("Export JSON") }
-                        OutlinedButton(
-                            onClick = { importFileLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
-                            modifier = Modifier.weight(1f)
-                        ) { Text("Import JSON") }
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(
-                            onClick = {
-                                val json = onExportJson()
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("Relay Backup JSON", json))
-                                Toast.makeText(context, "Backup JSON copied", Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) { Text("Copy JSON") }
-                        TextButton(
-                            onClick = { showImportDialog = true },
-                            modifier = Modifier.weight(1f)
-                        ) { Text("Paste JSON") }
-                    }
-                        }
-                    }
-                }
+        SettingsSheet.VARIABLES_SYNC -> {
+            ModalBottomSheet(onDismissRequest = { activeSheet = null }) {
+                VariablesAndSyncSheet(
+                    context = context,
+                    variables = variables,
+                    syncCfg = syncCfg,
+                    onSyncCfgChange = {
+                        syncCfg = it
+                        CloudSyncManager.saveConfig(context, it)
+                    },
+                    onSetVariable = onSetVariable,
+                    onDeleteVariable = onDeleteVariable,
+                    onExportJson = onExportJson,
+                    onImportJson = onImportJson
+                )
             }
         }
+        null -> Unit
+    }
+}
 
-        // Section E: Execution Trace Timeline (Mini Signal Spine)
-        item(key = "logs_header") {
-            SectionHeaderLabel(
-                title = "Execution trace timeline",
-                count = logs.size,
-                trailing = if (logs.isNotEmpty()) {
-                    { TextButton(onClick = onClearLogs) { Text("Clear") } }
-                } else null
-            )
+@Composable
+private fun ActivityLogSheet(
+    logs: List<ExecutionLog>,
+    onClear: () -> Unit
+) {
+    val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+    var expandedId by remember { mutableStateOf<String?>(null) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 24.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Activity log", style = MaterialTheme.typography.titleLarge)
+            if (logs.isNotEmpty()) {
+                TextButton(onClick = onClear) { Text("Clear") }
+            }
         }
-
         if (logs.isEmpty()) {
-            item(key = "logs_empty") {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "No runs recorded yet. Tap play on any relay to inspect its live signal trace here.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(16.dp)
-                    )
-                }
-            }
+            Text(
+                "No rules have run yet.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 16.dp)
+            )
         } else {
-            val recentLogs = logs.take(25)
-            itemsIndexed(recentLogs, key = { _, log -> log.id }) { idx, log ->
-                val timeStr = remember(log.timestampMs) {
-                    SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(log.timestampMs))
-                }
-                val totalMs = remember(log.traces) { log.traces.sumOf { it.durationMs } }
-                val expanded = log.id in expandedLogIds
-                Surface(
-                    shape = segmentPosition(idx, recentLogs.size).toShape(),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(segmentPosition(idx, recentLogs.size).toShape())
-                        .clickable {
-                            expandedLogIds = if (expanded) expandedLogIds - log.id else expandedLogIds + log.id
-                        }
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(10.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (log.success) MaterialTheme.colorScheme.tertiary
-                                            else MaterialTheme.colorScheme.error
+            LazyColumn(
+                modifier = Modifier.heightIn(max = 460.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                val recent = logs.take(25)
+                itemsIndexed(recent, key = { _, l -> l.id }) { idx, log ->
+                    val expanded = expandedId == log.id
+                    RelaySegmentedRow(
+                        title = log.workflowName,
+                        subtitle = "${timeFmt.format(Date(log.timestampMs))} · ${log.summary}",
+                        position = segmentPosition(idx, recent.size),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        leading = {
+                            Icon(
+                                imageVector = if (log.success) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
+                                contentDescription = null,
+                                tint = if (log.success) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                            )
+                        },
+                        supportingExtra = if (expanded && log.traces.isNotEmpty()) {
+                            {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    modifier = Modifier.padding(top = 6.dp)
+                                ) {
+                                    log.traces.forEach { t ->
+                                        Text(
+                                            text = "${if (t.success) "✓" else "✕"} ${t.blockLabel} (${t.durationMs}ms)",
+                                            style = RelayMonoStyle,
+                                            color = if (t.success) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error
                                         )
-                                )
-                                Text(
-                                    text = log.workflowName,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (totalMs > 0) {
-                                    SignalPillBadge(
-                                        text = "${totalMs}ms",
-                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        contentColor = MaterialTheme.colorScheme.onSurface,
-                                        monospace = true
-                                    )
-                                }
-                                Text(
-                                    text = timeStr,
-                                    style = RelayMonoStyle,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-
-                        Text(
-                            text = "${log.triggerSource} · ${log.summary}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        AnimatedVisibility(visible = expanded && log.traces.isNotEmpty()) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                log.traces.forEachIndexed { tIdx, tr ->
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.Top
-                                    ) {
-                                        // Mini Signal Spine rail
-                                        Column(
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            modifier = Modifier.width(20.dp)
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .padding(top = 4.dp)
-                                                    .size(8.dp)
-                                                    .clip(CircleShape)
-                                                    .background(
-                                                        if (tr.success) MaterialTheme.colorScheme.primary
-                                                        else MaterialTheme.colorScheme.error
-                                                    )
-                                            )
-                                            if (tIdx < log.traces.lastIndex) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .width(2.dp)
-                                                        .height(22.dp)
-                                                        .background(MaterialTheme.colorScheme.outlineVariant)
-                                                )
-                                            }
-                                        }
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween
-                                            ) {
-                                                Text(
-                                                    text = tr.blockLabel,
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.Medium,
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                                Text(
-                                                    text = "${tr.durationMs}ms",
-                                                    style = RelayMonoStyle,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                            if (tr.outputPreview.isNotBlank()) {
-                                                Text(
-                                                    text = tr.outputPreview,
-                                                    style = RelayMonoStyle,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            if (!tr.error.isNullOrBlank()) {
-                                                Text(
-                                                    text = tr.error,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.error
-                                                )
-                                            }
-                                        }
                                     }
                                 }
                             }
-                        }
-                    }
+                        } else null,
+                        onClick = { expandedId = if (expanded) null else log.id }
+                    )
                 }
             }
         }
     }
+}
 
-    if (showImportDialog) {
-        AlertDialog(
-            onDismissRequest = { showImportDialog = false },
-            title = { Text("Import Relay backup JSON") },
-            text = {
-                OutlinedTextField(
-                    value = importText,
-                    onValueChange = { importText = it },
-                    minLines = 5,
-                    maxLines = 10,
-                    modifier = Modifier.fillMaxWidth()
+@Composable
+private fun PermissionsSheet(
+    context: Context,
+    calendarOk: Boolean,
+    contactsOk: Boolean,
+    locationOk: Boolean,
+    notifPostOk: Boolean,
+    dndOk: Boolean,
+    writeSettingsOk: Boolean,
+    a11yOk: Boolean,
+    notifListenerOk: Boolean,
+    overlayOk: Boolean,
+    shizukuOk: Boolean,
+    termuxOk: Boolean,
+    onRequestPerms: (Array<String>) -> Unit
+) {
+    val rows = listOf(
+        Triple("Calendar", calendarOk) { onRequestPerms(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)) },
+        Triple("Contacts", contactsOk) { onRequestPerms(arrayOf(Manifest.permission.READ_CONTACTS)) },
+        Triple("Location", locationOk) { onRequestPerms(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) },
+        Triple("Notifications", notifPostOk) {
+            if (Build.VERSION.SDK_INT >= 33) onRequestPerms(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+        },
+        Triple("Do Not Disturb", dndOk) {
+            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        },
+        Triple("System settings", writeSettingsOk) {
+            context.startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        },
+        Triple("Accessibility", a11yOk) {
+            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        },
+        Triple("Notification listener", notifListenerOk) {
+            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        },
+        Triple("Display over apps", overlayOk) {
+            context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        },
+        Triple("Shizuku", shizukuOk) { PermissionChecks.requestShizukuPermission() },
+        Triple("Termux bridge", termuxOk) { onRequestPerms(arrayOf("com.termux.permission.RUN_COMMAND")) }
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 24.dp)
+    ) {
+        Text("Permissions & bridges", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(bottom = 12.dp))
+        LazyColumn(
+            modifier = Modifier.heightIn(max = 460.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            itemsIndexed(rows) { idx, (label, ok, action) ->
+                RelaySegmentedRow(
+                    title = label,
+                    subtitle = if (ok) "Allowed" else "Tap to allow",
+                    position = segmentPosition(idx, rows.size),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    trailing = {
+                        Icon(
+                            imageVector = if (ok) Icons.Rounded.CheckCircle else Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    onClick = { if (!ok) action() }
                 )
-            },
-            confirmButton = {
-                Button(onClick = {
-                    onImportJson(importText)
-                    importText = ""
-                    showImportDialog = false
-                }) { Text("Import") }
-            },
-            dismissButton = { TextButton(onClick = { showImportDialog = false }) { Text("Cancel") } }
-        )
+            }
+            item(key = "webhook_info") {
+                Spacer(Modifier.height(10.dp))
+                RelaySegmentedRow(
+                    title = "Local webhook",
+                    subtitle = "http://127.0.0.1:8765/trigger/{id} · Tap to copy",
+                    position = SegmentPosition.Single,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    trailing = { Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", modifier = Modifier.size(18.dp)) },
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("Relay Webhook", "http://127.0.0.1:8765/trigger/"))
+                        Toast.makeText(context, "Webhook URL copied", Toast.LENGTH_SHORT).show()
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QsTilesSheet(
+    context: Context,
+    workflows: List<Workflow>,
+    tileTick: Int,
+    onUpdated: () -> Unit
+) {
+    var pickingSlot by remember { mutableStateOf<Int?>(null) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text("Quick Settings tiles", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(bottom = 12.dp))
+        listOf(1, 2, 3).forEachIndexed { idx, slot ->
+            val boundId = remember(tileTick, slot) { TileBindings.getBoundWorkflowId(context, slot) }
+            val boundName = workflows.firstOrNull { it.id == boundId }?.name ?: "Not assigned"
+            RelaySegmentedRow(
+                title = "Tile #$slot",
+                subtitle = boundName,
+                position = segmentPosition(idx, 3),
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                trailing = { Text("Change", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) },
+                onClick = { pickingSlot = slot }
+            )
+        }
     }
 
-    bindingTileSlot?.let { slot ->
+    pickingSlot?.let { slot ->
         AlertDialog(
-            onDismissRequest = { bindingTileSlot = null },
-            title = { Text("Bind Quick Settings Tile #$slot") },
+            onDismissRequest = { pickingSlot = null },
+            title = { Text("Assign Tile #$slot") },
             text = {
-                LazyColumn(
-                    modifier = Modifier.heightIn(max = 320.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    items(workflows, key = { it.id }) { wf ->
-                        FilledTonalButton(
+                LazyColumn(modifier = Modifier.heightIn(max = 280.dp)) {
+                    item {
+                        TextButton(
                             onClick = {
-                                onBindQuickTile(slot, wf.id)
-                                bindingTileSlot = null
+                                TileBindings.setBoundWorkflowId(context, slot, null)
+                                onUpdated()
+                                pickingSlot = null
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Clear assignment") }
+                    }
+                    items(workflows, key = { it.id }) { wf ->
+                        TextButton(
+                            onClick = {
+                                TileBindings.setBoundWorkflowId(context, slot, wf.id)
+                                onUpdated()
+                                pickingSlot = null
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) { Text(wf.name) }
                     }
                 }
             },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = { bindingTileSlot = null }) { Text("Close") } }
+            confirmButton = { TextButton(onClick = { pickingSlot = null }) { Text("Close") } }
         )
     }
 }
 
 @Composable
-private fun CapabilityRow(
-    label: String,
-    granted: Boolean,
-    position: com.relay.automation.ui.components.SegmentPosition,
-    onGrant: () -> Unit
+private fun VariablesAndSyncSheet(
+    context: Context,
+    variables: List<GlobalVariable>,
+    syncCfg: CloudSyncManager.SyncConfig,
+    onSyncCfgChange: (CloudSyncManager.SyncConfig) -> Unit,
+    onSetVariable: (String, String, Boolean) -> Unit,
+    onDeleteVariable: (String) -> Unit,
+    onExportJson: () -> String,
+    onImportJson: (String) -> Int
 ) {
-    RelaySegmentedRow(
-        title = label,
-        position = position,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        indicatorColor = if (granted) MaterialTheme.colorScheme.tertiary else null,
-        trailing = {
-            if (granted) {
-                SignalPillBadge(
-                    text = "Active",
-                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer
-                )
-            } else {
-                FilledTonalButton(
-                    onClick = onGrant,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)
-                ) { Text("Enable") }
-            }
-        },
-        onClick = { if (!granted) onGrant() }
-    )
-}
+    val scope = rememberCoroutineScope()
+    var newKey by remember { mutableStateOf("") }
+    var newVal by remember { mutableStateOf("") }
+    var showCloudForm by remember { mutableStateOf(false) }
+    var syncBusy by remember { mutableStateOf(false) }
 
-private fun missingPermissionLabel(context: Context, wf: Workflow): String? {
-    val allActions = wf.actions + wf.exitActions
-    if (allActions.any { it is ActionBlock.TermuxCommand }) {
-        val granted = ContextCompat.checkSelfPermission(context, TermuxBridge.PERMISSION_RUN_COMMAND) == PackageManager.PERMISSION_GRANTED
-        if (!granted) return "Termux perm"
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { it.write(onExportJson().toByteArray()) }
+                Toast.makeText(context, "Backup saved", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
-    if (allActions.any { it is ActionBlock.ShizukuShell || it is ActionBlock.ShizukuToggleRadio }) {
-        if (!ShizukuBackend.hasPermission()) return "Shizuku"
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val txt = context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText().orEmpty()
+                val n = onImportJson(txt)
+                Toast.makeText(context, "Imported $n rules", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
-    if (allActions.any { it is ActionBlock.UiTap || it is ActionBlock.UiSwipe || it is ActionBlock.UiReadText || it is ActionBlock.UiGlobalAction }) {
-        if (RelayAccessibilityService.instance == null) return "Accessibility"
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 520.dp)
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp),
+        contentPadding = PaddingValues(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item(key = "v_title") { Text("Variables & backup", style = MaterialTheme.typography.titleLarge) }
+        item(key = "v_input") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(value = newKey, onValueChange = { newKey = it }, label = { Text("Key") }, singleLine = true, modifier = Modifier.weight(1f))
+                OutlinedTextField(value = newVal, onValueChange = { newVal = it }, label = { Text("Value") }, singleLine = true, modifier = Modifier.weight(1f))
+                FilledTonalButton(onClick = {
+                    if (newKey.isNotBlank()) {
+                        onSetVariable(newKey.trim(), newVal, false)
+                        newKey = ""
+                        newVal = ""
+                    }
+                }) { Text("Add") }
+            }
+        }
+        items(variables, key = { it.key }) { v ->
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("%${v.key} = ${if (v.isSecret) "••••" else v.value}", style = RelayMonoStyle, modifier = Modifier.weight(1f))
+                IconButton(onClick = { onDeleteVariable(v.key) }) {
+                    Icon(Icons.Rounded.Delete, contentDescription = "Delete variable", modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+        item(key = "backup_div") { HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant) }
+        item(key = "backup_btns") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(
+                    onClick = { exportLauncher.launch("relay-backup.relay.json") },
+                    modifier = Modifier.weight(1f)
+                ) { Text("Export JSON") }
+                OutlinedButton(
+                    onClick = { importLauncher.launch(arrayOf("application/json", "*/*")) },
+                    modifier = Modifier.weight(1f)
+                ) { Text("Import JSON") }
+            }
+        }
+        item(key = "cloud_toggle") {
+            TextButton(onClick = { showCloudForm = !showCloudForm }) {
+                Text(if (showCloudForm) "Hide encrypted cloud sync" else "Configure encrypted cloud sync")
+            }
+        }
+        if (showCloudForm) {
+            item(key = "cloud_form") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = syncCfg.target,
+                        onValueChange = { onSyncCfgChange(syncCfg.copy(target = it)) },
+                        label = { Text("GitHub repo (owner/repo) or WebDAV URL") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = syncCfg.token,
+                        onValueChange = { onSyncCfgChange(syncCfg.copy(token = it)) },
+                        label = { Text("Token") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = syncCfg.passphrase,
+                        onValueChange = { onSyncCfgChange(syncCfg.copy(passphrase = it)) },
+                        label = { Text("Encryption passphrase") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(
+                            enabled = !syncBusy && syncCfg.target.isNotBlank(),
+                            onClick = {
+                                syncBusy = true
+                                scope.launch {
+                                    val res = CloudSyncManager.pushEncryptedBackup(context, onExportJson())
+                                    syncBusy = false
+                                    Toast.makeText(context, res.fold({ it }, { "Failed: ${it.message}" }), Toast.LENGTH_LONG).show()
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text(if (syncBusy) "Syncing..." else "Push") }
+                        OutlinedButton(
+                            enabled = !syncBusy && syncCfg.target.isNotBlank(),
+                            onClick = {
+                                syncBusy = true
+                                scope.launch {
+                                    val res = CloudSyncManager.pullEncryptedBackup(context)
+                                    syncBusy = false
+                                    res.onSuccess { onImportJson(it) }
+                                        .onFailure { Toast.makeText(context, "Pull failed: ${it.message}", Toast.LENGTH_LONG).show() }
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Pull") }
+                    }
+                }
+            }
+        }
     }
-    if (allActions.any { it is ActionBlock.CalendarAction }) {
-        val ok = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
-        if (!ok) return "Calendar"
-    }
-    if (allActions.any { it is ActionBlock.ContactsAction }) {
-        val ok = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
-        if (!ok) return "Contacts"
-    }
-    if (allActions.any { it is ActionBlock.GetLocation }) {
-        val ok = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (!ok) return "Location"
-    }
-    return null
 }
 
 private fun buildGalleryCatalog(): List<GalleryItem> {
     val starter = StarterGallery.templates().map { wf ->
-        val (cat, badge) = when {
-            wf.actions.any { it is ActionBlock.TermuxCommand } -> GalleryCategory.BRIDGES to "Termux"
-            else -> GalleryCategory.SHORTCUTS to "Standard"
+        val (cat, icon) = when {
+            wf.actions.any { it is ActionBlock.TermuxCommand } -> GalleryCategory.BRIDGES to Icons.Rounded.Terminal
+            wf.actions.any { it is ActionBlock.OcrExtractText } -> GalleryCategory.SHORTCUTS to Icons.Rounded.DocumentScanner
+            wf.actions.any { it is ActionBlock.MakePdf } -> GalleryCategory.SHORTCUTS to Icons.Rounded.PictureAsPdf
+            else -> GalleryCategory.SHORTCUTS to Icons.Rounded.AutoAwesome
         }
-        val pipeline = wf.actions.joinToString(" -> ") { shortBlockName(it) }
-        GalleryItem(wf, cat, badge, pipeline)
+        GalleryItem(wf, cat, icon)
     }
 
     val extra = listOf(
@@ -1519,7 +1059,7 @@ private fun buildGalleryCatalog(): List<GalleryItem> {
             workflow = Workflow(
                 id = "tpl_night_quiet",
                 name = "Night quiet hours",
-                description = "Silences ringer and enables Do Not Disturb at 22:30, then restores normal ringer on exit.",
+                description = "Turns on Do Not Disturb and silent ringer at 22:30.",
                 kind = WorkflowKind.RULE,
                 enabled = true,
                 triggers = listOf(TriggerSpec.TimeSchedule(hour = 22, minute = 30)),
@@ -1533,113 +1073,41 @@ private fun buildGalleryCatalog(): List<GalleryItem> {
                 )
             ),
             category = GalleryCategory.POWER,
-            backendBadge = "Standard",
-            pipelineSummary = "22:30 -> DND On -> Silent"
+            icon = Icons.Rounded.Bedtime
         ),
         GalleryItem(
             workflow = Workflow(
                 id = "tpl_low_battery_guard",
-                name = "Low battery dim & notify",
-                description = "When battery drops below 20% while unplugged, dims screen brightness to 25% and alerts you.",
+                name = "Low battery dim",
+                description = "Dims screen brightness to 25% when battery drops below 20%.",
                 kind = WorkflowKind.RULE,
                 enabled = true,
                 triggers = listOf(TriggerSpec.BatteryLevel(thresholdPercent = 20, below = true)),
                 constraints = listOf(ConstraintSpec.ChargingRequired(mustBeCharging = false)),
                 actions = listOf(
                     ActionBlock.SetBrightness(percent = 25),
-                    ActionBlock.ShowNotification(titleExpr = "Battery saver", bodyExpr = "Battery below 20% — dimmed brightness.")
+                    ActionBlock.ShowNotification(title = "Battery saver", message = "Brightness dimmed to 25%.")
                 )
             ),
             category = GalleryCategory.POWER,
-            backendBadge = "Standard",
-            pipelineSummary = "Battery <= 20% -> Brightness 25% -> Notify"
+            icon = Icons.Rounded.BatteryAlert
         ),
         GalleryItem(
             workflow = Workflow(
-                id = "tpl_wifi_home_mode",
-                name = "Home Wi-Fi comfort",
-                description = "Sets ringer to normal and announces connection when joining your Wi-Fi network.",
+                id = "tpl_home_wifi_comfort",
+                name = "Home Wi-Fi ring",
+                description = "Switches ringer to normal when connected to your home Wi-Fi.",
                 kind = WorkflowKind.RULE,
                 enabled = true,
-                triggers = listOf(TriggerSpec.WifiState(onConnect = true)),
+                triggers = listOf(TriggerSpec.WifiConnected(ssidPattern = "HomeWiFi")),
                 actions = listOf(
                     ActionBlock.SetRingerMode(mode = "NORMAL"),
-                    ActionBlock.ShowToast(messageExpr = "Connected to Wi-Fi · Normal mode")
+                    ActionBlock.SetVolume(stream = "MEDIA", percent = 60)
                 )
             ),
             category = GalleryCategory.CONNECTIVITY,
-            backendBadge = "Standard",
-            pipelineSummary = "Wi-Fi Connected -> Ringer Normal -> Toast"
-        ),
-        GalleryItem(
-            workflow = Workflow(
-                id = "tpl_webhook_bridge",
-                name = "LAN webhook clipboard drop",
-                description = "Receives text over HTTP :8765/run/clip from your PC and copies it straight to Android clipboard.",
-                kind = WorkflowKind.RULE,
-                enabled = true,
-                triggers = listOf(TriggerSpec.Webhook(slug = "clip")),
-                actions = listOf(
-                    ActionBlock.ClipboardAction(write = true, textExpr = "@prev"),
-                    ActionBlock.ShowToast(messageExpr = "Copied from LAN webhook")
-                )
-            ),
-            category = GalleryCategory.BRIDGES,
-            backendBadge = "Standard",
-            pipelineSummary = "HTTP :8765/run/clip -> Copy @prev -> Toast"
+            icon = Icons.Rounded.Wifi
         )
     )
     return starter + extra
-}
-
-private fun pinWorkflowShortcut(context: Context, wf: Workflow) {
-    if (!ShortcutManagerCompat.isRequestPinShortcutSupported(context)) {
-        Toast.makeText(context, "Launcher does not support pinned shortcuts", Toast.LENGTH_SHORT).show()
-        return
-    }
-    val launchIntent = Intent(context, MainActivity::class.java).apply {
-        action = Intent.ACTION_VIEW
-        data = Uri.parse("relay://run?id=${wf.id}")
-    }
-    val shortcut = ShortcutInfoCompat.Builder(context, "relay_wf_${wf.id}")
-        .setShortLabel(wf.name.take(24).ifBlank { "Relay" })
-        .setLongLabel(wf.name.ifBlank { "Relay Shortcut" })
-        .setIcon(IconCompat.createWithResource(context, android.R.drawable.ic_media_play))
-        .setIntent(launchIntent)
-        .build()
-    ShortcutManagerCompat.requestPinShortcut(context, shortcut, null)
-}
-
-private fun shortBlockName(block: ActionBlock): String = when (block) {
-    is ActionBlock.HttpRequest -> "HTTP ${block.method}"
-    is ActionBlock.JsonExtract -> "JSON Get"
-    is ActionBlock.ClipboardAction -> if (block.write) "Copy" else "Read Clipboard"
-    is ActionBlock.ShowNotification -> "Notify"
-    is ActionBlock.ShowToast -> "Toast"
-    is ActionBlock.OcrExtractText -> "ML Kit OCR"
-    is ActionBlock.QuickLook -> "Quick Look"
-    is ActionBlock.MakePdf -> "Make PDF"
-    is ActionBlock.AskInput -> "Ask Input"
-    is ActionBlock.ChooseMenu -> "Choose Menu"
-    is ActionBlock.DateMath -> "Date"
-    is ActionBlock.GetDeviceDetails -> "Device Info"
-    is ActionBlock.SetVariable -> "Set %var"
-    is ActionBlock.GetLocation -> "Location"
-    is ActionBlock.CalendarAction -> "Calendar"
-    is ActionBlock.ContactsAction -> "Contacts"
-    is ActionBlock.TermuxCommand -> "Termux"
-    is ActionBlock.RunTaskerTask -> "Tasker"
-    is ActionBlock.MacroDroidTrigger -> "MacroDroid"
-    is ActionBlock.SetDnd -> "DND"
-    is ActionBlock.SetRingerMode -> "Ringer"
-    is ActionBlock.SetBrightness -> "Brightness"
-    is ActionBlock.SetVolume -> "Volume"
-    is ActionBlock.RunJavaScript -> "JavaScript"
-    is ActionBlock.TextTransform -> "Transform"
-    is ActionBlock.IfBranch -> "If / Else"
-    is ActionBlock.RepeatCount -> "Repeat"
-    is ActionBlock.RepeatEach -> "For Each"
-    is ActionBlock.RunWorkflow -> "Sub-relay"
-    is ActionBlock.ShareOutput -> "Share"
-    else -> block.javaClass.simpleName.replace(Regex("([a-z])([A-Z])"), "$1 $2")
 }
