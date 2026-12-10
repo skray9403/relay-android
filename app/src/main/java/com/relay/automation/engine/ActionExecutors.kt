@@ -309,11 +309,21 @@ class ActionExecutors(
 
         is ActionBlock.ShareOutput -> {
             val text = ExpressionResolver.resolve(block.textExpr, ctx)
-            val send = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_TEXT, text)
+            val fileVal = ctx.lastOutput as? TypedValue.FileUri
+            val send = if (fileVal != null && text == fileVal.uri && fileVal.uri.startsWith("content://")) {
+                Intent(Intent.ACTION_SEND).apply {
+                    type = fileVal.mimeType.ifBlank { "*/*" }
+                    putExtra(Intent.EXTRA_STREAM, Uri.parse(fileVal.uri))
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            } else {
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, text)
+                }
             }
-            val chooser = Intent.createChooser(send, "Share from Relay").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val chooser = Intent.createChooser(send, "Share from Relay")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
             context.startActivity(chooser)
             TypedValue.Text(text)
         }

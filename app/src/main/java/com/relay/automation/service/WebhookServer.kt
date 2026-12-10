@@ -25,7 +25,7 @@ class WebhookServer(private val scope: CoroutineScope, private val port: Int = 8
             runCatching {
                 val ss = ServerSocket().apply {
                     reuseAddress = true
-                    bind(java.net.InetSocketAddress(port))
+                    bind(java.net.InetSocketAddress(java.net.InetAddress.getByName("127.0.0.1"), port))
                 }
                 serverSocket = ss
                 while (isActive && !ss.isClosed) {

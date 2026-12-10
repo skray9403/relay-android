@@ -10,6 +10,7 @@ import com.relay.automation.model.TypedValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class GeofenceReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -22,20 +23,27 @@ class GeofenceReceiver : BroadcastReceiver() {
         if (!wf.enabled) return
         val trig = wf.triggers.filterIsInstance<TriggerSpec.Geofence>().find { it.id == triggerId } ?: return
 
+        val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
-            if (entering == trig.onEnter) {
-                app.runner.run(
-                    wf,
-                    "Geofence ${if (entering) "Enter" else "Exit"} (${trig.label})",
-                    TypedValue.Text(trig.label)
-                )
-            } else if (trig.onEnter && !entering && wf.exitActions.isNotEmpty()) {
-                app.runner.run(
-                    wf,
-                    "Geofence Exit (${trig.label})",
-                    TypedValue.Text(trig.label),
-                    isExitRun = true
-                )
+            try {
+                withTimeoutOrNull(9_000L) {
+                    if (entering == trig.onEnter) {
+                        app.runner.run(
+                            wf,
+                            "Geofence ${if (entering) "Enter" else "Exit"} (${trig.label})",
+                            TypedValue.Text(trig.label)
+                        )
+                    } else if (trig.onEnter && !entering && wf.exitActions.isNotEmpty()) {
+                        app.runner.run(
+                            wf,
+                            "Geofence Exit (${trig.label})",
+                            TypedValue.Text(trig.label),
+                            isExitRun = true
+                        )
+                    }
+                }
+            } finally {
+                pending.finish()
             }
         }
     }

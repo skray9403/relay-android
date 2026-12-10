@@ -279,7 +279,7 @@ fun RelayApp() {
                 snackbarHost = {
                     SnackbarHost(
                         hostState = snackbarHost,
-                        modifier = Modifier.padding(bottom = 84.dp)
+                        modifier = Modifier.padding(bottom = 104.dp)
                     )
                 },
                 floatingActionButton = {

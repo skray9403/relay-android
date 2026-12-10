@@ -8,6 +8,7 @@ import com.relay.automation.model.TriggerSpec
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class ScheduleReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -22,8 +23,15 @@ class ScheduleReceiver : BroadcastReceiver() {
             .firstOrNull { triggerId == null || it.id == triggerId }
             ?.let { TriggerScheduler.scheduleAlarm(context, wf.id, it) }
 
+        val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
-            app.runner.run(wf, "Scheduled Time")
+            try {
+                withTimeoutOrNull(9_000L) {
+                    app.runner.run(wf, "Scheduled Time")
+                }
+            } finally {
+                pending.finish()
+            }
         }
     }
 }

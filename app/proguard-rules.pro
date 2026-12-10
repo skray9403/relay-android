@@ -41,3 +41,10 @@
 -keep class com.google.mlkit.** { *; }
 -dontwarn com.google.mlkit.**
 -dontwarn com.google.android.gms.**
+
+# CloudSyncManager encrypted envelope kotlinx.serialization
+-keep class com.relay.automation.data.RelayEncryptedEnvelope** { *; }
+-keep,includedescriptorclasses class com.relay.automation.data.**$$serializer { *; }
+-keepclassmembers class com.relay.automation.data.RelayEncryptedEnvelope {
+    *** Companion;
+}

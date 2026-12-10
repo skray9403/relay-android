@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import com.relay.automation.RelayApplication
+import com.relay.automation.model.TriggerSpec
 import com.relay.automation.model.TypedValue
 import com.relay.automation.ui.theme.RelayTheme
 import kotlinx.coroutines.CoroutineScope
@@ -26,16 +27,23 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleDeepLink(intent)
     }
 
     private fun handleDeepLink(intent: Intent?) {
         val uri = intent?.data ?: return
         if (uri.scheme == "relay" && uri.host == "run") {
-            val id = uri.getQueryParameter("id") ?: return
+            val target = uri.getQueryParameter("id") ?: return
             val input = uri.getQueryParameter("input").orEmpty()
+            // Clear data so configuration changes / rotation do not re-trigger the workflow
+            intent.data = null
             val app = RelayApplication.instance
-            val wf = app.repository.getWorkflow(id) ?: return
+            val wf = app.repository.getWorkflow(target)
+                ?: app.repository.workflows.value.firstOrNull { wf ->
+                    wf.enabled && wf.triggers.any { it is TriggerSpec.DeepLink && it.slug.equals(target, ignoreCase = true) }
+                }
+                ?: return
             CoroutineScope(Dispatchers.IO).launch {
                 app.runner.run(wf, "Deep Link", if (input.isBlank()) TypedValue.Empty else TypedValue.Text(input))
             }

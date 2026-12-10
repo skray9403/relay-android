@@ -16,7 +16,10 @@ import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.IBinder
+import android.content.pm.ServiceInfo
+import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.relay.automation.RelayApplication
 import com.relay.automation.model.TriggerSpec
@@ -112,7 +115,7 @@ class RelayForegroundService : Service() {
             .setOngoing(true)
             .setContentIntent(openPi)
             .build()
-        startForeground(1001, notif)
+        ServiceCompat.startForeground(this, 1001, notif, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
     }
 
     private fun registerReceivers() {

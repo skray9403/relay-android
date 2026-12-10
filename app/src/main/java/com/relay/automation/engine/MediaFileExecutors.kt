@@ -10,6 +10,7 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
+import androidx.core.content.FileProvider
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
@@ -27,6 +28,11 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 object MediaFileExecutors {
+    private fun toShareableUri(context: Context, file: File): String = runCatching {
+        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file).toString()
+    }.getOrElse { Uri.fromFile(file).toString() }
+
+
 
     private fun relayRoot(context: Context): File {
         val dir = context.getExternalFilesDir("relay_files") ?: File(context.filesDir, "relay_files")
@@ -55,12 +61,12 @@ object MediaFileExecutors {
             "WRITE" -> {
                 target.parentFile?.mkdirs()
                 target.writeText(content, Charsets.UTF_8)
-                TypedValue.FileUri(Uri.fromFile(target).toString(), "text/plain")
+                TypedValue.FileUri(toShareableUri(context, target), "text/plain")
             }
             "APPEND" -> {
                 target.parentFile?.mkdirs()
                 target.appendText(content + "\n", Charsets.UTF_8)
-                TypedValue.FileUri(Uri.fromFile(target).toString(), "text/plain")
+                TypedValue.FileUri(toShareableUri(context, target), "text/plain")
             }
             "DELETE" -> {
                 val ok = target.deleteRecursively()
@@ -89,7 +95,7 @@ object MediaFileExecutors {
                         throw IllegalStateException("Nothing to zip at ${target.absolutePath}")
                     }
                 }
-                TypedValue.FileUri(Uri.fromFile(outZip).toString(), "application/zip")
+                TypedValue.FileUri(toShareableUri(context, outZip), "application/zip")
             }
             "UNZIP" -> {
                 if (!target.exists()) throw IllegalStateException("Archive not found: ${target.absolutePath}")
@@ -175,7 +181,7 @@ object MediaFileExecutors {
         }
         if (resultBmp !== src) resultBmp.recycle()
         src.recycle()
-        return TypedValue.FileUri(Uri.fromFile(outFile).toString(), mime)
+        return TypedValue.FileUri(toShareableUri(context, outFile), mime)
     }
 
     fun executeMakePdf(context: Context, block: ActionBlock.MakePdf, ctx: ExecutionContext): TypedValue {
@@ -261,7 +267,7 @@ object MediaFileExecutors {
         } finally {
             doc.close()
         }
-        return TypedValue.FileUri(Uri.fromFile(outFile).toString(), "application/pdf")
+        return TypedValue.FileUri(toShareableUri(context, outFile), "application/pdf")
     }
 
     suspend fun executeOcr(context: Context, block: ActionBlock.OcrExtractText, ctx: ExecutionContext): TypedValue {
