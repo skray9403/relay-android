@@ -843,8 +843,7 @@ class ActionExecutors(
 
         is ActionBlock.FreezeApps -> {
             val raw = ExpressionResolver.resolve(block.packagesExpr, ctx)
-            val pkgs = raw.split(",", "
-", " ").map { it.trim() }.filter { it.isNotEmpty() }
+            val pkgs = raw.split(",", "\n", " ").map { it.trim() }.filter { it.isNotEmpty() }
             if (pkgs.isEmpty()) throw IllegalArgumentException("Specify at least one package name")
             val unfreeze = block.mode.equals("UNFREEZE", ignoreCase = true)
             for (pkg in pkgs) {
@@ -985,8 +984,8 @@ class ActionExecutors(
     companion object {
         private val ALLOWED_URL_SCHEMES = setOf("http", "https", "mailto", "geo")
         private val SETTING_KEY_REGEX = Regex("^[a-zA-Z0-9_.-]{1,128}$")
-        private val SETTING_VALUE_REGEX = Regex("^[a-zA-Z0-9_.:/@,+\- ]{0,256}$")
-        private val PACKAGE_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$")
+        private val SETTING_VALUE_REGEX = Regex("^[a-zA-Z0-9_.:/@,+\\- ]{0,256}$")
+        private val PACKAGE_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+$")
         private val CLASS_REGEX = Regex("^[a-zA-Z0-9_.$]{1,200}$")
         private val IME_ID_REGEX = Regex("^[a-zA-Z0-9_.]+/[a-zA-Z0-9_.$]+$")
 

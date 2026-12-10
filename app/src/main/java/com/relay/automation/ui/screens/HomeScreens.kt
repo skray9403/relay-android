@@ -911,7 +911,7 @@ private fun PermissionsSheet(
                 RelaySegmentedRow(
                     title = "Local webhook endpoint",
                     subtitle = "POST http://127.0.0.1:8765/run/{id}",
-                    position = SegmentPosition.Top,
+                    position = SegmentPosition.First,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     trailing = { Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy endpoint", modifier = Modifier.size(18.dp)) },
                     onClick = {
@@ -924,7 +924,7 @@ private fun PermissionsSheet(
                 RelaySegmentedRow(
                     title = "Webhook bearer token",
                     subtitle = "Required in Authorization header",
-                    position = SegmentPosition.Bottom,
+                    position = SegmentPosition.Last,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     trailing = { Icon(Icons.Rounded.Key, contentDescription = "Copy token", modifier = Modifier.size(18.dp)) },
                     onClick = {
