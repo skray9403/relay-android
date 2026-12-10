@@ -1,9 +1,9 @@
 package com.relay.automation.data
 
-import android.net.Uri
 import okhttp3.OkHttpClient
 import okhttp3.Response
 import java.io.ByteArrayOutputStream
+import java.net.URI
 import java.util.concurrent.TimeUnit
 
 /**
@@ -35,10 +35,10 @@ object RelayHttpClient {
     }
 
     fun assertNotSelfWebhook(url: String) {
-        val parsed = runCatching { Uri.parse(url) }.getOrNull() ?: return
-        val host = parsed.host?.lowercase().orEmpty()
+        val parsed = runCatching { URI(url.trim()) }.getOrNull() ?: return
+        val host = parsed.host?.trim('[', ']')?.lowercase().orEmpty()
         val port = parsed.port
-        if ((host == "127.0.0.1" || host == "localhost" || host == "::1") && port == 8765) {
+        if ((host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "0.0.0.0") && port == 8765) {
             throw SecurityException("Blocked SSRF request targeting Relay's local webhook server")
         }
     }
