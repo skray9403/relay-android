@@ -9,13 +9,10 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.*
 import org.junit.Test
-import java.lang.reflect.Proxy
+import org.mockito.Mockito
 
 class RelayCoreUnitTests {
-    private val dummyContext: Context = Proxy.newProxyInstance(
-        Context::class.java.classLoader,
-        arrayOf(Context::class.java)
-    ) { _, _, _ -> null } as Context
+    private val dummyContext: Context = Mockito.mock(Context::class.java)
 
     private val json = Json {
         prettyPrint = false
