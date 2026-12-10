@@ -1,20 +1,28 @@
 package com.relay.automation.engine
 
+import android.app.AutomaticZenRule
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.UiModeManager
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.provider.MediaStore
 import android.provider.Settings
+import android.service.notification.Condition
+import android.service.notification.ZenDeviceEffects
 import android.speech.tts.TextToSpeech
 import android.util.Base64
 import android.view.KeyEvent
@@ -689,6 +697,260 @@ class ActionExecutors(
             }
         }
 
+        // --- v2.3.0: Essentials Parity First-Class Actions ---
+        is ActionBlock.SetPowerSaving -> {
+            val v = if (block.enabled) "1" else "0"
+            val okDirect = runCatching {
+                Settings.Global.putInt(context.contentResolver, "low_power", if (block.enabled) 1 else 0)
+            }.getOrDefault(false)
+            if (!okDirect) {
+                ShizukuBackend.runPrivilegedShell("settings put global low_power $v")
+            }
+            TypedValue.Bool(block.enabled)
+        }
+
+        is ActionBlock.SetDarkTheme -> {
+            val uiMode = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+            val currentlyDark = uiMode?.nightMode == UiModeManager.MODE_NIGHT_YES
+            val nextDark = when (block.mode.uppercase(Locale.US)) {
+                "ON" -> true
+                "OFF" -> false
+                else -> !currentlyDark
+            }
+            val arg = if (nextDark) "yes" else "no"
+            ShizukuBackend.runPrivilegedShell("cmd uimode night $arg")
+            TypedValue.Bool(nextDark)
+        }
+
+        is ActionBlock.SetAutoBrightness -> {
+            if (!Settings.System.canWrite(context)) {
+                throw SecurityException("Grant Modify System Settings permission")
+            }
+            val currentMode = Settings.System.getInt(
+                context.contentResolver,
+                Settings.System.SCREEN_BRIGHTNESS_MODE,
+                Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+            )
+            val nextAuto = when (block.mode.uppercase(Locale.US)) {
+                "ON" -> true
+                "OFF" -> false
+                else -> currentMode != Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+            }
+            Settings.System.putInt(
+                context.contentResolver,
+                Settings.System.SCREEN_BRIGHTNESS_MODE,
+                if (nextAuto) Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC else Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+            )
+            TypedValue.Bool(nextAuto)
+        }
+
+        is ActionBlock.SetCaffeinate -> {
+            synchronized(caffeinateLock) {
+                caffeinateWakeLock?.let { wl ->
+                    if (wl.isHeld) runCatching { wl.release() }
+                }
+                caffeinateWakeLock = null
+                if (block.enabled) {
+                    val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+                    val mins = block.durationMinutes.coerceIn(1, 240)
+                    @Suppress("DEPRECATION")
+                    val wl = pm.newWakeLock(
+                        PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                        "Relay:Caffeinate"
+                    )
+                    wl.acquire(mins * 60_000L)
+                    caffeinateWakeLock = wl
+                    TypedValue.Text("Screen awake for ${mins}m")
+                } else {
+                    TypedValue.Text("Caffeinate stopped")
+                }
+            }
+        }
+
+        is ActionBlock.SetDeviceEffects -> {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                if (nm.isNotificationPolicyAccessGranted) {
+                    val effects = ZenDeviceEffects.Builder()
+                        .setShouldDisplayGrayscale(block.enabled && block.grayscale)
+                        .setShouldSuppressAmbientDisplay(block.enabled && block.suppressAmbient)
+                        .setShouldDimWallpaper(block.enabled && block.dimWallpaper)
+                        .setShouldUseNightMode(block.enabled && block.nightMode)
+                        .build()
+                    val condId = Uri.parse("condition://com.relay.automation/device_effects")
+                    val existingId = nm.automaticZenRules.entries
+                        .firstOrNull { it.value.conditionId == condId }?.key
+                    val rule = AutomaticZenRule.Builder("Relay Display Effects", condId)
+                        .setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALL)
+                        .setDeviceEffects(effects)
+                        .setEnabled(block.enabled)
+                        .build()
+                    val ruleId = if (existingId != null) {
+                        nm.updateAutomaticZenRule(existingId, rule)
+                        existingId
+                    } else {
+                        nm.addAutomaticZenRule(rule)
+                    }
+                    if (ruleId != null) {
+                        val state = if (block.enabled) Condition.STATE_TRUE else Condition.STATE_FALSE
+                        nm.setAutomaticZenRuleState(ruleId, Condition(condId, "Relay Display Effects", state))
+                    }
+                    TypedValue.Bool(block.enabled)
+                } else {
+                    throw SecurityException("Grant Do Not Disturb Access in Settings for Display Effects")
+                }
+            } else {
+                // Fallback on Android 10–14 via Shizuku grayscale/dark mode
+                val grayVal = if (block.enabled && block.grayscale) "1" else "0"
+                ShizukuBackend.runPrivilegedShell(
+                    "settings put secure accessibility_display_daltonizer_enabled $grayVal && " +
+                        "settings put secure accessibility_display_daltonizer 0"
+                )
+                TypedValue.Bool(block.enabled)
+            }
+        }
+
+        is ActionBlock.SetChargingMode -> {
+            val mode = block.mode.uppercase(Locale.US)
+            val cmd = when (mode) {
+                "OFF" -> "settings put secure adaptive_charging_enabled 0 && settings put secure charge_optimization_mode 0"
+                "LIMITED" -> "settings put secure adaptive_charging_enabled 1 && settings put secure charge_optimization_mode 2"
+                else -> "settings put secure adaptive_charging_enabled 1 && settings put secure charge_optimization_mode 1"
+            }
+            ShizukuBackend.runPrivilegedShell(cmd)
+            TypedValue.Text(mode)
+        }
+
+        is ActionBlock.SetCustomSetting -> {
+            val table = block.table.uppercase(Locale.US)
+            require(table in setOf("SYSTEM", "SECURE", "GLOBAL")) { "Invalid settings table: $table" }
+            val key = block.key.trim()
+            require(isValidSettingKey(key)) { "Invalid setting key: $key" }
+            val value = ExpressionResolver.resolve(block.valueExpr, ctx).trim()
+            require(isValidSettingValue(value)) { "Disallowed characters in setting value" }
+            val okDirect = runCatching {
+                when (table) {
+                    "SYSTEM" -> Settings.System.putString(context.contentResolver, key, value)
+                    "SECURE" -> Settings.Secure.putString(context.contentResolver, key, value)
+                    else -> Settings.Global.putString(context.contentResolver, key, value)
+                }
+            }.getOrDefault(false)
+            if (!okDirect) {
+                ShizukuBackend.runPrivilegedShell("settings put ${table.lowercase(Locale.US)} $key '$value'")
+            }
+            TypedValue.Text("$table/$key=$value")
+        }
+
+        is ActionBlock.FreezeApps -> {
+            val raw = ExpressionResolver.resolve(block.packagesExpr, ctx)
+            val pkgs = raw.split(",", "
+", " ").map { it.trim() }.filter { it.isNotEmpty() }
+            if (pkgs.isEmpty()) throw IllegalArgumentException("Specify at least one package name")
+            val unfreeze = block.mode.equals("UNFREEZE", ignoreCase = true)
+            for (pkg in pkgs) {
+                require(isValidPackageName(pkg)) { "Invalid package name: $pkg" }
+                if (pkg.equals(context.packageName, ignoreCase = true)) {
+                    throw SecurityException("Cannot freeze Relay itself")
+                }
+                val cmd = if (unfreeze) "pm enable $pkg" else "pm disable-user --user 0 $pkg"
+                ShizukuBackend.runPrivilegedShell(cmd)
+            }
+            TypedValue.Text("${if (unfreeze) "Unfroze" else "Froze"} ${pkgs.size} app(s)")
+        }
+
+        is ActionBlock.SetKeyboard -> {
+            val imeId = ExpressionResolver.resolve(block.imeIdExpr, ctx).trim()
+            require(isValidImeId(imeId)) { "Invalid keyboard IME ID: $imeId" }
+            val okDirect = runCatching {
+                Settings.Secure.putString(context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD, imeId)
+            }.getOrDefault(false)
+            if (!okDirect) {
+                ShizukuBackend.runPrivilegedShell("ime set '$imeId'")
+            }
+            TypedValue.Text(imeId)
+        }
+
+        is ActionBlock.LaunchActivity -> {
+            val pkg = block.packageName.trim()
+            val cls = block.className.trim()
+            require(isValidPackageName(pkg)) { "Invalid package name: $pkg" }
+            require(isValidClassName(cls)) { "Invalid class name: $cls" }
+            if (pkg.equals(context.packageName, ignoreCase = true)) {
+                throw SecurityException("LaunchActivity cannot target Relay's own package")
+            }
+            val fullCls = if (cls.startsWith(".")) "$pkg$cls" else cls
+            if (block.useRoot) {
+                ShizukuBackend.runPrivilegedShell("am start -n $pkg/$fullCls", preferRoot = true)
+            } else {
+                val intent = Intent().apply {
+                    component = ComponentName(pkg, fullCls)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            }
+            TypedValue.Text("$pkg/$fullCls")
+        }
+
+        is ActionBlock.SystemQuickAction -> {
+            val act = block.action.uppercase(Locale.US)
+            when (act) {
+                "SCREEN_OFF" -> {
+                    val svc = RelayAccessibilityService.instance
+                    if (svc != null) svc.performNamedGlobalAction("LOCK_SCREEN")
+                    else ShizukuBackend.runPrivilegedShell("input keyevent 223")
+                }
+                "TAKE_SCREENSHOT" -> {
+                    val svc = RelayAccessibilityService.instance
+                        ?: throw IllegalStateException("Enable Relay Accessibility Service in Settings")
+                    svc.performNamedGlobalAction("SCREENSHOT")
+                }
+                "SPLIT_SCREEN" -> {
+                    val svc = RelayAccessibilityService.instance
+                        ?: throw IllegalStateException("Enable Relay Accessibility Service in Settings")
+                    svc.performNamedGlobalAction("SPLIT_SCREEN")
+                }
+                "OPEN_CAMERA" -> {
+                    context.startActivity(
+                        Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
+                "OPEN_VIDEO_CAMERA" -> {
+                    context.startActivity(
+                        Intent(MediaStore.INTENT_ACTION_VIDEO_CAMERA).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
+                "OPEN_QR_SCANNER" -> {
+                    val qrIntent = Intent("com.android.systemui.action.LAUNCH_QR_CODE_SCANNER")
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    runCatching { context.startActivity(qrIntent) }.onFailure {
+                        context.startActivity(
+                            Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                }
+                "OPEN_NOW_PLAYING" -> {
+                    val np = Intent("com.google.intelligence.sense.NOW_PLAYING_HISTORY")
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    runCatching { context.startActivity(np) }.onFailure {
+                        ShizukuBackend.runPrivilegedShell("am start -a com.google.intelligence.sense.NOW_PLAYING_HISTORY")
+                    }
+                }
+                "LIKE_CURRENT_SONG" -> {
+                    val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_THUMBS_UP))
+                    am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_THUMBS_UP))
+                }
+                "PIN_APP" -> {
+                    ShizukuBackend.runPrivilegedShell("am task lock top")
+                }
+                "CIRCLE_TO_SEARCH" -> {
+                    ShizukuBackend.runPrivilegedShell("cmd activity broadcast -a com.google.android.googlequicksearchbox.MUSIC_SEARCH || input keyevent --longpress KEYCODE_HOME")
+                }
+                else -> throw IllegalArgumentException("Unknown quick action: $act")
+            }
+            TypedValue.Text(act)
+        }
+
         is ActionBlock.IfBranch, is ActionBlock.RepeatCount, is ActionBlock.RepeatEach,
         is ActionBlock.RunWorkflow, is ActionBlock.WaitDelay, is ActionBlock.StopWorkflow -> TypedValue.Empty
     }
@@ -722,11 +984,26 @@ class ActionExecutors(
 
     companion object {
         private val ALLOWED_URL_SCHEMES = setOf("http", "https", "mailto", "geo")
+        private val SETTING_KEY_REGEX = Regex("^[a-zA-Z0-9_.-]{1,128}$")
+        private val SETTING_VALUE_REGEX = Regex("^[a-zA-Z0-9_.:/@,+\- ]{0,256}$")
+        private val PACKAGE_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$")
+        private val CLASS_REGEX = Regex("^[a-zA-Z0-9_.$]{1,200}$")
+        private val IME_ID_REGEX = Regex("^[a-zA-Z0-9_.]+/[a-zA-Z0-9_.$]+$")
+
+        private val caffeinateLock = Any()
+        @Volatile
+        private var caffeinateWakeLock: PowerManager.WakeLock? = null
 
         internal fun isAllowedOpenUrlScheme(rawUrl: String): Boolean {
             val scheme = runCatching { URI(rawUrl.trim()).scheme?.lowercase(Locale.US) }.getOrNull()
                 ?: return false
             return scheme in ALLOWED_URL_SCHEMES
         }
+
+        internal fun isValidSettingKey(key: String): Boolean = SETTING_KEY_REGEX.matches(key)
+        internal fun isValidSettingValue(value: String): Boolean = SETTING_VALUE_REGEX.matches(value)
+        internal fun isValidPackageName(pkg: String): Boolean = PACKAGE_REGEX.matches(pkg)
+        internal fun isValidClassName(cls: String): Boolean = CLASS_REGEX.matches(cls)
+        internal fun isValidImeId(imeId: String): Boolean = IME_ID_REGEX.matches(imeId)
     }
 }

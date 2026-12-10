@@ -82,9 +82,11 @@ sealed class TriggerSpec {
     data class BatteryLevel(
         override val id: String = UUID.randomUUID().toString(),
         val thresholdPercent: Int = 20,
-        val below: Boolean = true
+        val below: Boolean = true,
+        val cooldownSeconds: Int = 60,
+        val hysteresisPercent: Int = 2
     ) : TriggerSpec() {
-        override val summary get() = "Battery ${if (below) "≤" else "≥"} $thresholdPercent%"
+        override val summary get() = "Battery ${if (below) "≤" else "≥"} $thresholdPercent% (±${hysteresisPercent}%)"
     }
 
     @Serializable @SerialName("time")
@@ -197,6 +199,39 @@ sealed class TriggerSpec {
     ) : TriggerSpec() {
         override val summary get() = "Intent: $actionName"
     }
+
+    // --- v2.3.0: Essentials Parity Triggers ---
+    @Serializable @SerialName("power_saving")
+    data class PowerSavingState(
+        override val id: String = UUID.randomUUID().toString(),
+        val enabled: Boolean = true
+    ) : TriggerSpec() {
+        override val summary get() = if (enabled) "Battery Saver turned on" else "Battery Saver turned off"
+    }
+
+    @Serializable @SerialName("dnd_state")
+    data class DndState(
+        override val id: String = UUID.randomUUID().toString(),
+        val enabled: Boolean = true
+    ) : TriggerSpec() {
+        override val summary get() = if (enabled) "Do Not Disturb turned on" else "Do Not Disturb turned off"
+    }
+
+    @Serializable @SerialName("android_auto")
+    data class AndroidAutoState(
+        override val id: String = UUID.randomUUID().toString(),
+        val connected: Boolean = true
+    ) : TriggerSpec() {
+        override val summary get() = if (connected) "Android Auto connected" else "Android Auto disconnected"
+    }
+
+    @Serializable @SerialName("app_closed")
+    data class AppClosed(
+        override val id: String = UUID.randomUUID().toString(),
+        val packageName: String = ""
+    ) : TriggerSpec() {
+        override val summary get() = "App closed (${packageName.ifBlank { "Any" }})"
+    }
 }
 
 @Serializable
@@ -254,6 +289,25 @@ sealed class ConstraintSpec {
         val rightExpr: String = "work"
     ) : ConstraintSpec() {
         override val summary get() = "$leftExpr $operator $rightExpr"
+    }
+
+    // --- v2.3.0: Essentials Parity Constraints ---
+    @Serializable @SerialName("power_saving_req")
+    data class PowerSavingRequired(
+        override val id: String = UUID.randomUUID().toString(),
+        val mustBeActive: Boolean = true
+    ) : ConstraintSpec() {
+        override val summary get() = if (mustBeActive) "Battery Saver is on" else "Battery Saver is off"
+    }
+
+    @Serializable @SerialName("calendar_active")
+    data class CalendarEventActive(
+        override val id: String = UUID.randomUUID().toString(),
+        val titleContains: String = "",
+        val includeAllDay: Boolean = false,
+        val includeDeclined: Boolean = false
+    ) : ConstraintSpec() {
+        override val summary get() = "Calendar event active${if (titleContains.isNotBlank()) " ('$titleContains')" else ""}"
     }
 }
 
@@ -861,6 +915,116 @@ sealed class ActionBlock {
     ) : ActionBlock() {
         override val label get() = "MacroDroid ($mode): ${targetExpr.take(30)}"
         override val phase get() = 3
+    }
+
+    // --- v2.3.0: Essentials Parity First-Class Actions ---
+    @Serializable @SerialName("set_power_saving")
+    data class SetPowerSaving(
+        override val id: String = UUID.randomUUID().toString(),
+        val enabled: Boolean = true
+    ) : ActionBlock() {
+        override val label get() = if (enabled) "Turn on Battery Saver" else "Turn off Battery Saver"
+        override val phase get() = 2
+    }
+
+    @Serializable @SerialName("set_dark_theme")
+    data class SetDarkTheme(
+        override val id: String = UUID.randomUUID().toString(),
+        val mode: String = "TOGGLE" // ON, OFF, TOGGLE
+    ) : ActionBlock() {
+        override val label get() = "Dark theme: $mode"
+        override val phase get() = 2
+    }
+
+    @Serializable @SerialName("set_auto_brightness")
+    data class SetAutoBrightness(
+        override val id: String = UUID.randomUUID().toString(),
+        val mode: String = "TOGGLE" // ON, OFF, TOGGLE
+    ) : ActionBlock() {
+        override val label get() = "Adaptive brightness: $mode"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("set_caffeinate")
+    data class SetCaffeinate(
+        override val id: String = UUID.randomUUID().toString(),
+        val enabled: Boolean = true,
+        val durationMinutes: Int = 30
+    ) : ActionBlock() {
+        override val label get() = if (enabled) "Keep screen awake (${durationMinutes}m)" else "Stop keeping screen awake"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("set_device_effects")
+    data class SetDeviceEffects(
+        override val id: String = UUID.randomUUID().toString(),
+        val enabled: Boolean = true,
+        val grayscale: Boolean = false,
+        val suppressAmbient: Boolean = false,
+        val dimWallpaper: Boolean = false,
+        val nightMode: Boolean = false
+    ) : ActionBlock() {
+        override val label get() = if (enabled) "Enable display effects" else "Disable display effects"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("set_charging_mode")
+    data class SetChargingMode(
+        override val id: String = UUID.randomUUID().toString(),
+        val mode: String = "ADAPTIVE" // OFF, ADAPTIVE, LIMITED
+    ) : ActionBlock() {
+        override val label get() = "Charging optimization: $mode"
+        override val phase get() = 2
+    }
+
+    @Serializable @SerialName("set_custom_setting")
+    data class SetCustomSetting(
+        override val id: String = UUID.randomUUID().toString(),
+        val table: String = "SYSTEM", // SYSTEM, SECURE, GLOBAL
+        val key: String = "show_touches",
+        val valueExpr: String = "1"
+    ) : ActionBlock() {
+        override val label get() = "Setting ($table): $key = $valueExpr"
+        override val phase get() = 2
+    }
+
+    @Serializable @SerialName("freeze_apps")
+    data class FreezeApps(
+        override val id: String = UUID.randomUUID().toString(),
+        val mode: String = "FREEZE", // FREEZE, UNFREEZE
+        val packagesExpr: String = ""
+    ) : ActionBlock() {
+        override val label get() = "${if (mode.equals("UNFREEZE", true)) "Unfreeze" else "Freeze"} apps: ${packagesExpr.ifBlank { "(none)" }.take(28)}"
+        override val phase get() = 2
+    }
+
+    @Serializable @SerialName("set_keyboard")
+    data class SetKeyboard(
+        override val id: String = UUID.randomUUID().toString(),
+        val imeIdExpr: String = ""
+    ) : ActionBlock() {
+        override val label get() = "Switch keyboard: ${imeIdExpr.ifBlank { "(select IME)" }.take(28)}"
+        override val phase get() = 2
+    }
+
+    @Serializable @SerialName("launch_activity")
+    data class LaunchActivity(
+        override val id: String = UUID.randomUUID().toString(),
+        val packageName: String = "",
+        val className: String = "",
+        val useRoot: Boolean = false
+    ) : ActionBlock() {
+        override val label get() = "Launch activity: ${className.substringAfterLast('.').ifBlank { packageName.ifBlank { "(set component)" } }}"
+        override val phase get() = 1
+    }
+
+    @Serializable @SerialName("system_quick_action")
+    data class SystemQuickAction(
+        override val id: String = UUID.randomUUID().toString(),
+        val action: String = "SCREEN_OFF" // SCREEN_OFF, TAKE_SCREENSHOT, OPEN_CAMERA, OPEN_VIDEO_CAMERA, OPEN_QR_SCANNER, OPEN_NOW_PLAYING, LIKE_CURRENT_SONG, PIN_APP, SPLIT_SCREEN, CIRCLE_TO_SEARCH
+    ) : ActionBlock() {
+        override val label get() = "Quick action: $action"
+        override val phase get() = 2
     }
 }
 

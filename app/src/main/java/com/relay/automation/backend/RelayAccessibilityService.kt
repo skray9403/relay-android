@@ -34,10 +34,26 @@ class RelayAccessibilityService : AccessibilityService() {
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString().orEmpty()
         if (pkg.isBlank() || pkg == lastPackage || pkg == packageName) return
+        val previousPkg = lastPackage
         lastPackage = pkg
 
         val app = RelayApplication.instance
-        app.repository.workflows.value.filter { it.enabled }.forEach { wf ->
+        val enabledWorkflows = app.repository.workflows.value.filter { it.enabled }
+        enabledWorkflows.forEach { wf ->
+            if (previousPkg.isNotBlank()) {
+                wf.triggers.filterIsInstance<TriggerSpec.AppClosed>().forEach { trig ->
+                    if (trig.packageName.isBlank() || trig.packageName == previousPkg) {
+                        scope.launch { app.runner.run(wf, "App Closed ($previousPkg)", TypedValue.Text(previousPkg)) }
+                    }
+                }
+                if (wf.exitActions.isNotEmpty()) {
+                    wf.triggers.filterIsInstance<TriggerSpec.AppLaunched>().forEach { trig ->
+                        if (trig.packageName == previousPkg) {
+                            scope.launch { app.runner.run(wf, "App Exit ($previousPkg)", TypedValue.Text(previousPkg), isExitRun = true) }
+                        }
+                    }
+                }
+            }
             wf.triggers.filterIsInstance<TriggerSpec.AppLaunched>().forEach { trig ->
                 if (trig.packageName.isBlank() || trig.packageName == pkg) {
                     scope.launch { app.runner.run(wf, "App Opened ($pkg)", TypedValue.Text(pkg)) }
@@ -101,6 +117,7 @@ class RelayAccessibilityService : AccessibilityService() {
             "NOTIFICATIONS" -> GLOBAL_ACTION_NOTIFICATIONS
             "SCREENSHOT" -> GLOBAL_ACTION_TAKE_SCREENSHOT
             "LOCK_SCREEN" -> GLOBAL_ACTION_LOCK_SCREEN
+            "SPLIT_SCREEN" -> GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN
             else -> GLOBAL_ACTION_HOME
         }
         return performGlobalAction(code)

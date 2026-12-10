@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.Dp
 import com.relay.automation.backend.*
 import com.relay.automation.data.CloudSyncConfig
 import com.relay.automation.data.CloudSyncManager
+import com.relay.automation.data.SecretVault
 import com.relay.automation.data.StarterGallery
 import com.relay.automation.model.*
 import com.relay.automation.ui.components.RelaySegmentedRow
@@ -908,15 +909,29 @@ private fun PermissionsSheet(
             item(key = "webhook_info") {
                 Spacer(Modifier.height(10.dp))
                 RelaySegmentedRow(
-                    title = "Local webhook",
-                    subtitle = "http://127.0.0.1:8765/trigger/{id} · Tap to copy",
-                    position = SegmentPosition.Single,
+                    title = "Local webhook endpoint",
+                    subtitle = "POST http://127.0.0.1:8765/run/{id}",
+                    position = SegmentPosition.Top,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    trailing = { Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", modifier = Modifier.size(18.dp)) },
+                    trailing = { Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy endpoint", modifier = Modifier.size(18.dp)) },
                     onClick = {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("Relay Webhook", "http://127.0.0.1:8765/trigger/"))
-                        Toast.makeText(context, "Webhook URL copied", Toast.LENGTH_SHORT).show()
+                        cm.setPrimaryClip(ClipData.newPlainText("Relay Webhook", "http://127.0.0.1:8765/run/"))
+                        Toast.makeText(context, "Endpoint copied", Toast.LENGTH_SHORT).show()
+                    }
+                )
+                Spacer(Modifier.height(2.dp))
+                RelaySegmentedRow(
+                    title = "Webhook bearer token",
+                    subtitle = "Required in Authorization header",
+                    position = SegmentPosition.Bottom,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    trailing = { Icon(Icons.Rounded.Key, contentDescription = "Copy token", modifier = Modifier.size(18.dp)) },
+                    onClick = {
+                        val token = SecretVault.getOrCreateWebhookToken(context)
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("Relay Webhook Token", token))
+                        Toast.makeText(context, "Bearer token copied", Toast.LENGTH_SHORT).show()
                     }
                 )
             }
@@ -949,7 +964,7 @@ private fun QsTilesSheet(
                 subtitle = bound?.name ?: "Not assigned",
                 position = segmentPosition(idx, 3),
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                trailing = { Text("Change", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) },
+                trailing = { Text(if (bound == null) "Assign" else "Change", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) },
                 onClick = { pickingSlot = slot }
             )
         }

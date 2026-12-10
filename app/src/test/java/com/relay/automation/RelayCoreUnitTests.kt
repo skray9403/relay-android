@@ -254,4 +254,78 @@ class RelayCoreUnitTests {
         }
         assertTrue("Cleartext WebDAV must be blocked", cleartextBlocked)
     }
+
+
+    @Test
+    fun v230EssentialsParity_roundTripsModelsAndEnforcesSecurityGuards() {
+        val wf = Workflow(
+            id = "wf_v230_essentials",
+            name = "Essentials Parity Matrix",
+            kind = WorkflowKind.RULE,
+            triggers = listOf(
+                TriggerSpec.PowerSavingState(enabled = true),
+                TriggerSpec.DndState(enabled = true),
+                TriggerSpec.AndroidAutoState(connected = true),
+                TriggerSpec.AppClosed(packageName = "com.example.app"),
+                TriggerSpec.BatteryLevel(thresholdPercent = 15, below = true, cooldownSeconds = 120, hysteresisPercent = 3)
+            ),
+            constraints = listOf(
+                ConstraintSpec.PowerSavingRequired(mustBeActive = true),
+                ConstraintSpec.CalendarEventActive(titleContains = "Standup", includeAllDay = false, includeDeclined = false)
+            ),
+            actions = listOf(
+                ActionBlock.SetPowerSaving(enabled = true),
+                ActionBlock.SetDarkTheme(mode = "TOGGLE"),
+                ActionBlock.SetAutoBrightness(mode = "ON"),
+                ActionBlock.SetCaffeinate(enabled = true, durationMinutes = 45),
+                ActionBlock.SetDeviceEffects(enabled = true, grayscale = true, dimWallpaper = true),
+                ActionBlock.SetChargingMode(mode = "LIMITED"),
+                ActionBlock.SetCustomSetting(table = "SYSTEM", key = "show_touches", valueExpr = "1"),
+                ActionBlock.FreezeApps(mode = "FREEZE", packagesExpr = "com.example.bloat"),
+                ActionBlock.SetKeyboard(imeIdExpr = "com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME"),
+                ActionBlock.LaunchActivity(packageName = "com.android.settings", className = ".Settings", useRoot = false),
+                ActionBlock.SystemQuickAction(action = "OPEN_QR_SCANNER")
+            )
+        )
+
+        val encoded = json.encodeToString(wf)
+        val decoded = json.decodeFromString<Workflow>(encoded)
+        assertEquals(5, decoded.triggers.size)
+        assertEquals(2, decoded.constraints.size)
+        assertEquals(11, decoded.actions.size)
+        val bat = decoded.triggers.filterIsInstance<TriggerSpec.BatteryLevel>().single()
+        assertEquals(120, bat.cooldownSeconds)
+        assertEquals(3, bat.hysteresisPercent)
+
+        // Demand-driven foreground service recognizes new live triggers
+        assertTrue(RelayForegroundService.needsLiveForegroundService(listOf(
+            Workflow(id = "ps", name = "PS", enabled = true, triggers = listOf(TriggerSpec.PowerSavingState()))
+        )))
+        assertTrue(RelayForegroundService.needsLiveForegroundService(listOf(
+            Workflow(id = "dnd", name = "DND", enabled = true, triggers = listOf(TriggerSpec.DndState()))
+        )))
+        assertTrue(RelayForegroundService.needsLiveForegroundService(listOf(
+            Workflow(id = "aa", name = "AA", enabled = true, triggers = listOf(TriggerSpec.AndroidAutoState()))
+        )))
+
+        // Trust boundary: all new privileged actions are blocked for untrusted external triggers
+        assertTrue(WorkflowRunner.isPrivilegedBlock(ActionBlock.SetPowerSaving()))
+        assertTrue(WorkflowRunner.isPrivilegedBlock(ActionBlock.SetDarkTheme()))
+        assertTrue(WorkflowRunner.isPrivilegedBlock(ActionBlock.SetChargingMode()))
+        assertTrue(WorkflowRunner.isPrivilegedBlock(ActionBlock.SetCustomSetting()))
+        assertTrue(WorkflowRunner.isPrivilegedBlock(ActionBlock.FreezeApps()))
+        assertTrue(WorkflowRunner.isPrivilegedBlock(ActionBlock.SetKeyboard()))
+        assertTrue(WorkflowRunner.isPrivilegedBlock(ActionBlock.LaunchActivity()))
+        assertTrue(WorkflowRunner.isPrivilegedBlock(ActionBlock.SystemQuickAction()))
+
+        // Shell/settings command-injection validators
+        assertTrue(ActionExecutors.isValidSettingKey("show_touches"))
+        assertFalse(ActionExecutors.isValidSettingKey("show_touches; rm -rf /"))
+        assertTrue(ActionExecutors.isValidSettingValue("1"))
+        assertFalse(ActionExecutors.isValidSettingValue("1'; id; #"))
+        assertTrue(ActionExecutors.isValidPackageName("com.example.app"))
+        assertFalse(ActionExecutors.isValidPackageName("com.example.app;id"))
+        assertTrue(ActionExecutors.isValidImeId("com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME"))
+        assertFalse(ActionExecutors.isValidImeId("bad ime; whoami"))
+    }
 }

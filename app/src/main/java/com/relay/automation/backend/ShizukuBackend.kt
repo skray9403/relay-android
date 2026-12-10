@@ -67,14 +67,25 @@ object ShizukuBackend {
         }
     }
 
+    fun runPrivilegedShell(command: String, preferRoot: Boolean = false): String {
+        if (preferRoot) return RootBackend.runSu(command)
+        return if (hasPermission()) runShell(command) else RootBackend.runSu(command)
+    }
+
     fun toggleRadio(target: String, enable: Boolean): String {
         val cmd = when (target.uppercase(Locale.US)) {
             "MOBILE_DATA" -> if (enable) "svc data enable" else "svc data disable"
             "AIRPLANE" -> if (enable) "cmd connectivity airplane-mode enable" else "cmd connectivity airplane-mode disable"
             "NFC" -> if (enable) "svc nfc enable" else "svc nfc disable"
             "LOCATION" -> if (enable) "settings put secure location_mode 3" else "settings put secure location_mode 0"
+            "HOTSPOT" -> if (enable) "cmd wifi start-softap RelayHotspot open" else "cmd wifi stop-softap"
+            "BACK_GESTURE" -> if (enable) {
+                "settings put secure back_gesture_inset_scale_left 1.0 && settings put secure back_gesture_inset_scale_right 1.0"
+            } else {
+                "settings put secure back_gesture_inset_scale_left 0.0 && settings put secure back_gesture_inset_scale_right 0.0"
+            }
             else -> throw IllegalArgumentException("Unknown radio target: $target")
         }
-        return runShell(cmd)
+        return runPrivilegedShell(cmd)
     }
 }

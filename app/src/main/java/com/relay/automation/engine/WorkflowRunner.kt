@@ -64,7 +64,15 @@ class WorkflowRunner(
             is ActionBlock.GetLocation,
             is ActionBlock.CalendarAction,
             is ActionBlock.ContactsAction,
-            is ActionBlock.ClipboardAction -> true
+            is ActionBlock.ClipboardAction,
+            is ActionBlock.SetPowerSaving,
+            is ActionBlock.SetDarkTheme,
+            is ActionBlock.SetChargingMode,
+            is ActionBlock.SetCustomSetting,
+            is ActionBlock.FreezeApps,
+            is ActionBlock.SetKeyboard,
+            is ActionBlock.LaunchActivity,
+            is ActionBlock.SystemQuickAction -> true
             else -> false
         }
     }

@@ -419,22 +419,26 @@ fun WorkflowEditorScreen(
     // Pickers
     if (showTriggerPicker) {
         val options: List<Pair<String, TriggerSpec>> = listOf(
-            "Manual / Widget" to TriggerSpec.Manual(),
-            "Share Sheet (Text/URL/File)" to TriggerSpec.ShareSheet(),
-            "Quick Settings Tile (#1–#3)" to TriggerSpec.QuickTile(),
-            "HTTP Webhook (:8765/run/...)" to TriggerSpec.Webhook(),
-            "NFC Tag Scan" to TriggerSpec.NfcTag(),
-            "Daily Time Schedule (AlarmManager)" to TriggerSpec.TimeSchedule(hour = 22, minute = 0),
-            "Geofence Location (Enter/Exit)" to TriggerSpec.Geofence(label = "Home"),
-            "Wi-Fi Connected (Any/SSID)" to TriggerSpec.WifiState(onConnect = true),
-            "Bluetooth Device Connected" to TriggerSpec.BluetoothDevice(onConnect = true),
-            "Charger Connected" to TriggerSpec.ChargingState(pluggedIn = true),
-            "Battery <= 20%" to TriggerSpec.BatteryLevel(thresholdPercent = 20, below = true),
-            "Screen Event (On / Off / Unlock)" to TriggerSpec.ScreenEvent(event = "SCREEN_ON"),
-            "Boot Completed" to TriggerSpec.BootCompleted(),
-            "App Opened" to TriggerSpec.AppLaunched(packageName = ""),
-            "Notification Received" to TriggerSpec.NotificationReceived(),
-            "Broadcast Intent Received" to TriggerSpec.IntentReceived()
+            "Manual or home widget" to TriggerSpec.Manual(),
+            "Share sheet (text, link, or file)" to TriggerSpec.ShareSheet(),
+            "Quick Settings tile (#1–#3)" to TriggerSpec.QuickTile(),
+            "Local HTTP webhook" to TriggerSpec.Webhook(),
+            "NFC tag scan" to TriggerSpec.NfcTag(),
+            "Daily time schedule" to TriggerSpec.TimeSchedule(hour = 22, minute = 0),
+            "Location geofence (enter or exit)" to TriggerSpec.Geofence(label = "Home"),
+            "Wi-Fi connected or disconnected" to TriggerSpec.WifiState(onConnect = true),
+            "Bluetooth device connected" to TriggerSpec.BluetoothDevice(onConnect = true),
+            "Charger plugged in or unplugged" to TriggerSpec.ChargingState(pluggedIn = true),
+            "Battery level threshold" to TriggerSpec.BatteryLevel(thresholdPercent = 20, below = true),
+            "Battery Saver toggled" to TriggerSpec.PowerSavingState(enabled = true),
+            "Do Not Disturb toggled" to TriggerSpec.DndState(enabled = true),
+            "Android Auto connected or disconnected" to TriggerSpec.AndroidAutoState(connected = true),
+            "Screen on, off, or unlocked" to TriggerSpec.ScreenEvent(event = "SCREEN_ON"),
+            "Device boot completed" to TriggerSpec.BootCompleted(),
+            "App opened" to TriggerSpec.AppLaunched(packageName = ""),
+            "App closed" to TriggerSpec.AppClosed(packageName = ""),
+            "Notification received" to TriggerSpec.NotificationReceived(),
+            "Broadcast intent received" to TriggerSpec.IntentReceived()
         )
         SearchablePickerSheet(
             title = "Add trigger",
@@ -450,12 +454,14 @@ fun WorkflowEditorScreen(
     }
     if (showConstraintPicker) {
         val options: List<Pair<String, ConstraintSpec>> = listOf(
-            "Night Window (22:00–07:00)" to ConstraintSpec.TimeWindow(startHour = 22, endHour = 7),
-            "Battery 0%–30%" to ConstraintSpec.BatteryRange(minPercent = 0, maxPercent = 30),
-            "Device is Charging" to ConstraintSpec.ChargingRequired(mustBeCharging = true),
-            "Wi-Fi Connected" to ConstraintSpec.WifiConnected(mustBeConnected = true),
-            "Screen is Off" to ConstraintSpec.ScreenState(screenOn = false),
-            "Variable Check (%mode == work)" to ConstraintSpec.VariableCheck()
+            "Time window (22:00–07:00)" to ConstraintSpec.TimeWindow(startHour = 22, endHour = 7),
+            "Battery range (0%–30%)" to ConstraintSpec.BatteryRange(minPercent = 0, maxPercent = 30),
+            "Device is charging" to ConstraintSpec.ChargingRequired(mustBeCharging = true),
+            "Battery Saver is on" to ConstraintSpec.PowerSavingRequired(mustBeActive = true),
+            "Calendar event is active" to ConstraintSpec.CalendarEventActive(),
+            "Wi-Fi is connected" to ConstraintSpec.WifiConnected(mustBeConnected = true),
+            "Screen is off" to ConstraintSpec.ScreenState(screenOn = false),
+            "Variable matches value" to ConstraintSpec.VariableCheck()
         )
         SearchablePickerSheet(
             title = "Add condition",
@@ -554,7 +560,7 @@ fun WorkflowEditorScreen(
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             title = { Text("Delete rule?") },
-            text = { Text("Remove \"${wf.name.ifBlank { "Untitled rule" }}\" permanently?") },
+            text = { Text("Delete \"${wf.name.ifBlank { "Untitled rule" }}\"? This can't be undone.") },
             confirmButton = {
                 TextButton(onClick = {
                     showDeleteConfirm = false
@@ -575,7 +581,7 @@ fun WorkflowEditorScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(snap.blockLabel, style = MaterialTheme.typography.titleSmall)
                     if (snap.prevValue.isNotBlank()) {
-                        Text("@prev = ${snap.prevValue.take(200)}", style = RelayMonoStyle)
+                        Text("Previous output: ${snap.prevValue.take(200)}", style = RelayMonoStyle)
                     }
                     if (!snap.error.isNullOrBlank()) {
                         Text(snap.error, color = MaterialTheme.colorScheme.error)

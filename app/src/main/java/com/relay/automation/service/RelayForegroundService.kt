@@ -17,9 +17,11 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.wifi.WifiManager
+import android.app.UiModeManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -48,6 +50,7 @@ import java.util.concurrent.ConcurrentHashMap
 class RelayForegroundService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lastTriggerMap = ConcurrentHashMap<String, Long>()
+    private val batteryArmedMap = ConcurrentHashMap<String, Boolean>()
 
     private var systemReceiverRegistered = false
     private var registeredSystemActions: Set<String> = emptySet()
@@ -78,6 +81,17 @@ class RelayForegroundService : Service() {
                     val dev = IntentCompat.getParcelableExtra(intent, BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
                     dispatchBluetooth(safeBluetoothName(context, dev), false)
                 }
+                PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> {
+                    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                    dispatchPowerSaving(pm?.isPowerSaveMode == true)
+                }
+                NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED -> {
+                    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    val dndOn = (nm?.currentInterruptionFilter ?: NotificationManager.INTERRUPTION_FILTER_ALL) != NotificationManager.INTERRUPTION_FILTER_ALL
+                    dispatchDnd(dndOn)
+                }
+                UiModeManager.ACTION_ENTER_CAR_MODE -> dispatchAndroidAuto(true)
+                UiModeManager.ACTION_EXIT_CAR_MODE -> dispatchAndroidAuto(false)
             }
         }
     }
@@ -171,6 +185,16 @@ class RelayForegroundService : Service() {
             if (activeTriggers.any { it is TriggerSpec.BluetoothDevice }) {
                 add(BluetoothDevice.ACTION_ACL_CONNECTED)
                 add(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+            }
+            if (activeTriggers.any { it is TriggerSpec.PowerSavingState }) {
+                add(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+            }
+            if (activeTriggers.any { it is TriggerSpec.DndState }) {
+                add(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
+            }
+            if (activeTriggers.any { it is TriggerSpec.AndroidAutoState }) {
+                add(UiModeManager.ACTION_ENTER_CAR_MODE)
+                add(UiModeManager.ACTION_EXIT_CAR_MODE)
             }
         }
         if (neededSystemActions != registeredSystemActions) {
@@ -356,9 +380,60 @@ class RelayForegroundService : Service() {
         val app = RelayApplication.instance
         app.repository.workflows.value.filter { it.enabled }.forEach { wf ->
             wf.triggers.filterIsInstance<TriggerSpec.BatteryLevel>().forEach { trig ->
+                val key = "bat_${wf.id}_${trig.id}"
+                val armed = batteryArmedMap[key] ?: true
+                val hysteresis = trig.hysteresisPercent.coerceIn(0, 20)
+                val cooldownMs = trig.cooldownSeconds.coerceIn(5, 86_400) * 1000L
                 val hit = if (trig.below) percent <= trig.thresholdPercent else percent >= trig.thresholdPercent
-                if (hit && debounce("bat_${wf.id}_${trig.id}", 300_000L)) {
+                val rearm = if (trig.below) percent >= trig.thresholdPercent + hysteresis else percent <= trig.thresholdPercent - hysteresis
+
+                if (rearm && !armed) {
+                    batteryArmedMap[key] = true
+                } else if (hit && armed && debounce(key, cooldownMs)) {
+                    batteryArmedMap[key] = false
                     scope.launch { app.runner.run(wf, "Battery $percent%", TypedValue.Number(percent.toDouble())) }
+                }
+            }
+        }
+    }
+
+    private fun dispatchPowerSaving(enabled: Boolean) {
+        if (!debounce("power_saving_$enabled", 1500L)) return
+        val app = RelayApplication.instance
+        app.repository.workflows.value.filter { it.enabled }.forEach { wf ->
+            wf.triggers.filterIsInstance<TriggerSpec.PowerSavingState>().forEach { trig ->
+                if (trig.enabled == enabled) {
+                    scope.launch { app.runner.run(wf, if (enabled) "Battery Saver On" else "Battery Saver Off", TypedValue.Bool(enabled)) }
+                } else if (trig.enabled && !enabled && wf.exitActions.isNotEmpty()) {
+                    scope.launch { app.runner.run(wf, "Battery Saver Exit", TypedValue.Bool(false), isExitRun = true) }
+                }
+            }
+        }
+    }
+
+    private fun dispatchDnd(enabled: Boolean) {
+        if (!debounce("dnd_$enabled", 1500L)) return
+        val app = RelayApplication.instance
+        app.repository.workflows.value.filter { it.enabled }.forEach { wf ->
+            wf.triggers.filterIsInstance<TriggerSpec.DndState>().forEach { trig ->
+                if (trig.enabled == enabled) {
+                    scope.launch { app.runner.run(wf, if (enabled) "DND Turned On" else "DND Turned Off", TypedValue.Bool(enabled)) }
+                } else if (trig.enabled && !enabled && wf.exitActions.isNotEmpty()) {
+                    scope.launch { app.runner.run(wf, "DND Exit", TypedValue.Bool(false), isExitRun = true) }
+                }
+            }
+        }
+    }
+
+    private fun dispatchAndroidAuto(connected: Boolean) {
+        if (!debounce("android_auto_$connected", 1500L)) return
+        val app = RelayApplication.instance
+        app.repository.workflows.value.filter { it.enabled }.forEach { wf ->
+            wf.triggers.filterIsInstance<TriggerSpec.AndroidAutoState>().forEach { trig ->
+                if (trig.connected == connected) {
+                    scope.launch { app.runner.run(wf, if (connected) "Android Auto Connected" else "Android Auto Disconnected", TypedValue.Bool(connected)) }
+                } else if (trig.connected && !connected && wf.exitActions.isNotEmpty()) {
+                    scope.launch { app.runner.run(wf, "Android Auto Exit", TypedValue.Bool(false), isExitRun = true) }
                 }
             }
         }
@@ -395,7 +470,10 @@ class RelayForegroundService : Service() {
             is TriggerSpec.BatteryLevel,
             is TriggerSpec.ScreenEvent,
             is TriggerSpec.IntentReceived,
-            is TriggerSpec.Webhook -> true
+            is TriggerSpec.Webhook,
+            is TriggerSpec.PowerSavingState,
+            is TriggerSpec.DndState,
+            is TriggerSpec.AndroidAutoState -> true
             else -> false
         }
 

@@ -91,6 +91,36 @@ object StarterGallery {
                 ActionBlock.ClipboardAction(write = true, textExpr = "@prev"),
                 ActionBlock.QuickLook(titleExpr = "Sorted Unique List", contentExpr = "@prev")
             )
+        ),
+        Workflow(
+            id = "tpl_battery_saver_dark",
+            name = "Battery Saver -> Dark Theme & Dim",
+            description = "Switches to dark theme and lowers brightness whenever Battery Saver turns on, and restores on exit.",
+            kind = WorkflowKind.RULE,
+            enabled = false,
+            accentHex = 0xFF37474F,
+            triggers = listOf(TriggerSpec.PowerSavingState(enabled = true)),
+            actions = listOf(
+                ActionBlock.SetDarkTheme(mode = "ON"),
+                ActionBlock.SetBrightness(percent = 25, auto = false)
+            ),
+            exitActions = listOf(
+                ActionBlock.SetAutoBrightness(mode = "ON")
+            )
+        ),
+        Workflow(
+            id = "tpl_meeting_calendar_dnd",
+            name = "Meeting Mode (Active Calendar -> DND)",
+            description = "Enables Priority Do Not Disturb and vibrate when a calendar event is currently active.",
+            kind = WorkflowKind.RULE,
+            enabled = false,
+            accentHex = 0xFF1565C0,
+            triggers = listOf(TriggerSpec.ScreenEvent(event = "SCREEN_ON")),
+            constraints = listOf(ConstraintSpec.CalendarEventActive(includeAllDay = false, includeDeclined = false)),
+            actions = listOf(
+                ActionBlock.SetDnd(mode = "PRIORITY"),
+                ActionBlock.SetRingerMode(mode = "VIBRATE")
+            )
         )
     )
 }

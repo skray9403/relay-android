@@ -1,10 +1,15 @@
 package com.relay.automation.engine
 
+import android.Manifest
+import android.content.ContentUris
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.os.PowerManager
+import android.provider.CalendarContract
+import androidx.core.content.ContextCompat
 import com.relay.automation.model.ConstraintMode
 import com.relay.automation.model.ConstraintSpec
 import java.util.Calendar
@@ -59,6 +64,48 @@ object ConstraintEvaluator {
                 val right = ExpressionResolver.resolve(spec.rightExpr, ctx)
                 ExpressionResolver.compare(left, spec.operator, right)
             }
+            is ConstraintSpec.PowerSavingRequired -> {
+                val pm = app.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                val active = pm?.isPowerSaveMode == true
+                active == spec.mustBeActive
+            }
+            is ConstraintSpec.CalendarEventActive -> {
+                isCalendarEventActive(app, spec)
+            }
         }
+    }
+
+    private fun isCalendarEventActive(context: Context, spec: ConstraintSpec.CalendarEventActive): Boolean {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
+            return false
+        }
+        val now = System.currentTimeMillis()
+        val builder = CalendarContract.Instances.CONTENT_URI.buildUpon()
+        ContentUris.appendId(builder, now)
+        ContentUris.appendId(builder, now + 60_000L)
+        val projection = arrayOf(
+            CalendarContract.Instances.TITLE,
+            CalendarContract.Instances.ALL_DAY,
+            CalendarContract.Instances.SELF_ATTENDEE_STATUS,
+            CalendarContract.Instances.BEGIN,
+            CalendarContract.Instances.END
+        )
+        return runCatching {
+            context.contentResolver.query(builder.build(), projection, null, null, null)?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val title = cursor.getString(0).orEmpty()
+                    val allDay = cursor.getInt(1) == 1
+                    val status = cursor.getInt(2)
+                    val begin = cursor.getLong(3)
+                    val end = cursor.getLong(4)
+                    if (now < begin || now > end) continue
+                    if (allDay && !spec.includeAllDay) continue
+                    if (status == CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED && !spec.includeDeclined) continue
+                    if (spec.titleContains.isNotBlank() && !title.contains(spec.titleContains, ignoreCase = true)) continue
+                    return@use true
+                }
+                false
+            } ?: false
+        }.getOrDefault(false)
     }
 }
