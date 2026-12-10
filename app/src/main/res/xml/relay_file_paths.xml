@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <cache-path name="relay_cache" path="." />
-    <files-path name="relay_files" path="." />
-    <external-files-path name="relay_ext_files" path="." />
+    <cache-path name="relay_shared_cache" path="shared_inputs/" />
+    <files-path name="relay_files" path="relay_files/" />
+    <external-files-path name="relay_ext_files" path="relay_files/" />
 </paths>

@@ -36,7 +36,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import android.app.Activity
 import android.app.NotificationManager
+import androidx.core.app.ActivityCompat
 import androidx.compose.ui.unit.Dp
 import com.relay.automation.backend.*
 import com.relay.automation.data.CloudSyncConfig
@@ -499,9 +501,44 @@ fun ConsoleScreen(
     var permRefreshTick by remember { mutableIntStateOf(0) }
     var tileTick by remember { mutableIntStateOf(0) }
 
+    var pendingRationale by remember { mutableStateOf<Pair<String, Array<String>>?>(null) }
+    val hostActivity = context as? Activity
+
     val runtimePermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { permRefreshTick++ }
+    ) { results ->
+        permRefreshTick++
+        val permanentlyDenied = results.entries.any { (perm, granted) ->
+            !granted && hostActivity != null && !ActivityCompat.shouldShowRequestPermissionRationale(hostActivity, perm)
+        }
+        if (permanentlyDenied) {
+            Toast.makeText(context, "Permission denied — open App Settings to enable it", Toast.LENGTH_SHORT).show()
+            context.startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.fromParts("package", context.packageName, null)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+        }
+    }
+
+    fun requestPermissionsSafely(label: String, perms: Array<String>) {
+        val needed = perms.filter {
+            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+        }.toTypedArray()
+        if (needed.isEmpty()) {
+            permRefreshTick++
+            return
+        }
+        val showRationale = hostActivity != null && needed.any {
+            ActivityCompat.shouldShowRequestPermissionRationale(hostActivity, it)
+        }
+        if (showRationale) {
+            pendingRationale = label to needed
+        } else {
+            runtimePermLauncher.launch(needed)
+        }
+    }
 
     val calendarOk = remember(permRefreshTick) {
         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
@@ -512,6 +549,14 @@ fun ConsoleScreen(
     val locationOk = remember(permRefreshTick) {
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    }
+    val bgLocationOk = remember(permRefreshTick) {
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
+    }
+    val bluetoothOk = remember(permRefreshTick) {
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
     }
     val notifPostOk = remember(permRefreshTick) {
         Build.VERSION.SDK_INT < 33 ||
@@ -530,8 +575,8 @@ fun ConsoleScreen(
     }
 
     val activePermCount = listOf(
-        calendarOk, contactsOk, locationOk, notifPostOk, dndOk, writeSettingsOk,
-        a11yOk, notifListenerOk, overlayOk, shizukuOk, termuxOk
+        calendarOk, contactsOk, locationOk, bgLocationOk, bluetoothOk, notifPostOk,
+        dndOk, writeSettingsOk, a11yOk, notifListenerOk, overlayOk, shizukuOk, termuxOk
     ).count { it }
 
     val boundTileCount = remember(workflows, tileTick) {
@@ -582,7 +627,7 @@ fun ConsoleScreen(
         item(key = "row_permissions") {
             RelaySegmentedRow(
                 title = "Permissions & bridges",
-                subtitle = "$activePermCount of 11 enabled",
+                subtitle = "$activePermCount of 13 enabled",
                 position = SegmentPosition.Middle,
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 leading = { Icon(Icons.Rounded.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
@@ -620,6 +665,23 @@ fun ConsoleScreen(
     }
 
     // Focused Sheets for each Settings section
+    pendingRationale?.let { (label, perms) ->
+        AlertDialog(
+            onDismissRequest = { pendingRationale = null },
+            title = { Text("$label permission required") },
+            text = { Text("Relay uses $label access only when running workflows you configure. Continue to grant this permission.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingRationale = null
+                    runtimePermLauncher.launch(perms)
+                }) { Text("Continue") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRationale = null }) { Text("Cancel") }
+            }
+        )
+    }
+
     when (activeSheet) {
         SettingsSheet.ACTIVITY -> {
             ModalBottomSheet(onDismissRequest = { activeSheet = null }) {
@@ -636,6 +698,8 @@ fun ConsoleScreen(
                     calendarOk = calendarOk,
                     contactsOk = contactsOk,
                     locationOk = locationOk,
+                    bgLocationOk = bgLocationOk,
+                    bluetoothOk = bluetoothOk,
                     notifPostOk = notifPostOk,
                     dndOk = dndOk,
                     writeSettingsOk = writeSettingsOk,
@@ -644,7 +708,7 @@ fun ConsoleScreen(
                     overlayOk = overlayOk,
                     shizukuOk = shizukuOk,
                     termuxOk = termuxOk,
-                    onRequestPerms = { runtimePermLauncher.launch(it) }
+                    onRequestPerms = { label, perms -> requestPermissionsSafely(label, perms) }
                 )
             }
         }
@@ -759,6 +823,8 @@ private fun PermissionsSheet(
     calendarOk: Boolean,
     contactsOk: Boolean,
     locationOk: Boolean,
+    bgLocationOk: Boolean,
+    bluetoothOk: Boolean,
     notifPostOk: Boolean,
     dndOk: Boolean,
     writeSettingsOk: Boolean,
@@ -767,14 +833,26 @@ private fun PermissionsSheet(
     overlayOk: Boolean,
     shizukuOk: Boolean,
     termuxOk: Boolean,
-    onRequestPerms: (Array<String>) -> Unit
+    onRequestPerms: (String, Array<String>) -> Unit
 ) {
     val rows = listOf(
-        Triple("Calendar", calendarOk) { onRequestPerms(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)) },
-        Triple("Contacts", contactsOk) { onRequestPerms(arrayOf(Manifest.permission.READ_CONTACTS)) },
-        Triple("Location", locationOk) { onRequestPerms(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) },
+        Triple("Calendar", calendarOk) { onRequestPerms("Calendar", arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)) },
+        Triple("Contacts", contactsOk) { onRequestPerms("Contacts", arrayOf(Manifest.permission.READ_CONTACTS)) },
+        Triple("Location", locationOk) { onRequestPerms("Location", arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) },
+        Triple("Background location", bgLocationOk) {
+            if (!locationOk) {
+                Toast.makeText(context, "Grant foreground Location first", Toast.LENGTH_SHORT).show()
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                onRequestPerms("Background location", arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION))
+            }
+        },
+        Triple("Bluetooth", bluetoothOk) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                onRequestPerms("Bluetooth", arrayOf(Manifest.permission.BLUETOOTH_CONNECT))
+            }
+        },
         Triple("Notifications", notifPostOk) {
-            if (Build.VERSION.SDK_INT >= 33) onRequestPerms(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+            if (Build.VERSION.SDK_INT >= 33) onRequestPerms("Notifications", arrayOf(Manifest.permission.POST_NOTIFICATIONS))
         },
         Triple("Do Not Disturb", dndOk) {
             context.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -792,7 +870,7 @@ private fun PermissionsSheet(
             context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         },
         Triple("Shizuku", shizukuOk) { ShizukuBackend.requestPermission() },
-        Triple("Termux bridge", termuxOk) { onRequestPerms(arrayOf("com.termux.permission.RUN_COMMAND")) }
+        Triple("Termux bridge", termuxOk) { onRequestPerms("Termux bridge", arrayOf("com.termux.permission.RUN_COMMAND")) }
     )
 
     Column(

@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.relay.automation.data.SecretVault
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import java.security.SecureRandom
@@ -38,7 +39,7 @@ object TermuxResultBus {
 
     fun complete(execId: Int, nonce: String, result: TermuxCommandResult) {
         val entry = pending[execId] ?: return
-        if (entry.first != nonce) return // Reject spoofed/mismatched callback
+        if (!SecretVault.constantTimeEquals(entry.first, nonce)) return // Reject spoofed/mismatched callback
         if (pending.remove(execId, entry)) {
             entry.second.complete(result)
         }

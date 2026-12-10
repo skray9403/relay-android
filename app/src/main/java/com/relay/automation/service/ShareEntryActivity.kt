@@ -1,11 +1,13 @@
 package com.relay.automation.service
 
 import android.app.Activity
+import android.content.ContentResolver
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import androidx.core.content.IntentCompat
 import com.relay.automation.RelayApplication
 import com.relay.automation.model.TriggerSpec
 import com.relay.automation.model.TypedValue
@@ -17,6 +19,10 @@ import java.io.File
 class ShareEntryActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent?.action != Intent.ACTION_SEND) {
+            finish()
+            return
+        }
         val mimeType = intent?.type ?: "text/plain"
         val input = extractInput(intent)
         val app = RelayApplication.instance
@@ -54,12 +60,15 @@ class ShareEntryActivity : Activity() {
                 TypedValue.Text(sharedText)
             }
         }
-        @Suppress("DEPRECATION")
-        val streamUri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+        val streamUri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
         if (streamUri != null) {
+            val ownAuthority = "${packageName}.fileprovider"
+            if (!isSafeExternalShareUri(streamUri.scheme, streamUri.authority, ownAuthority)) {
+                return TypedValue.Empty
+            }
             val mime = intent.type ?: "*/*"
-            // Stage content:// stream into app cache before finish() revokes temporary URI permission
-            val stagedUri = stageStreamToCache(streamUri, mime) ?: streamUri
+            // Stage external content:// stream into scoped cache with strict size cap
+            val stagedUri = stageStreamToCache(streamUri, mime) ?: return TypedValue.Empty
             return TypedValue.FileUri(stagedUri.toString(), mime)
         }
         return TypedValue.Empty
@@ -75,10 +84,50 @@ class ShareEntryActivity : Activity() {
             else -> "bin"
         }
         val dir = File(cacheDir, "shared_inputs").apply { mkdirs() }
+        pruneOldSharedFiles(dir)
         val out = File(dir, "share_${System.currentTimeMillis()}.$ext")
-        contentResolver.openInputStream(uri)?.use { input ->
-            out.outputStream().use { output -> input.copyTo(output) }
+        val copied = contentResolver.openInputStream(uri)?.use { input ->
+            out.outputStream().use { output ->
+                val buf = ByteArray(8192)
+                var total = 0L
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > MAX_SHARED_BYTES) {
+                        out.delete()
+                        return null
+                    }
+                    output.write(buf, 0, read)
+                }
+                total
+            }
         } ?: return null
+        if (copied <= 0L) {
+            out.delete()
+            return null
+        }
         FileProvider.getUriForFile(this, "${packageName}.fileprovider", out)
     }.getOrNull()
+
+    private fun pruneOldSharedFiles(dir: File) {
+        val files = dir.listFiles()?.sortedByDescending { it.lastModified() } ?: return
+        files.drop(MAX_CACHED_SHARED_FILES).forEach { runCatching { it.delete() } }
+    }
+
+    companion object {
+        private const val MAX_SHARED_BYTES = 25L * 1024L * 1024L // 25 MB cap
+        private const val MAX_CACHED_SHARED_FILES = 20
+
+        internal fun isSafeExternalShareUri(
+            scheme: String?,
+            authority: String?,
+            ownFileProviderAuthority: String
+        ): Boolean {
+            if (!ContentResolver.SCHEME_CONTENT.equals(scheme, ignoreCase = true)) return false
+            if (authority.isNullOrBlank()) return false
+            if (authority.equals(ownFileProviderAuthority, ignoreCase = true)) return false
+            return true
+        }
+    }
 }

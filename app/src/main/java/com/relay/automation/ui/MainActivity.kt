@@ -32,7 +32,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleDeepLink(intent: Intent?) {
-        val uri = intent?.data ?: return
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val uri = intent.data ?: return
         if (uri.scheme == "relay" && uri.host == "run") {
             val target = uri.getQueryParameter("id") ?: return
             val input = uri.getQueryParameter("input").orEmpty()
@@ -42,7 +43,7 @@ class MainActivity : ComponentActivity() {
             val wf = app.repository.workflows.value.firstOrNull { wf ->
                 wf.enabled && (
                     wf.triggers.any { it is TriggerSpec.DeepLink && it.slug.equals(target, ignoreCase = true) } ||
-                        (wf.id == target && (wf.allowExternalTrigger || wf.triggers.any { it is TriggerSpec.DeepLink || it is TriggerSpec.Manual }))
+                        (wf.id == target && wf.allowExternalTrigger)
                     )
             } ?: return
             CoroutineScope(Dispatchers.IO).launch {

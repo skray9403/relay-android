@@ -9,7 +9,10 @@ import com.relay.automation.engine.ExpressionResolver
 import com.relay.automation.engine.KotlinExpressionEngine
 import com.relay.automation.engine.MediaFileExecutors
 import com.relay.automation.model.*
+import com.relay.automation.engine.ActionExecutors
+import com.relay.automation.engine.WorkflowRunner
 import com.relay.automation.service.RelayForegroundService
+import com.relay.automation.service.ShareEntryActivity
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.*
@@ -183,5 +186,32 @@ class RelayCoreUnitTests {
         assertEquals(wf.constraints.size, decoded.constraints.size)
         assertEquals(wf.actions.size, decoded.actions.size)
         assertEquals(wf.exitActions.size, decoded.exitActions.size)
+    }
+
+    @Test
+    fun v221SecurityGuards_validateShareUriUrlSchemesAndPrivilegedBlocks() {
+        // ShareEntryActivity URI confusion guard
+        assertTrue(ShareEntryActivity.isSafeExternalShareUri("content", "com.google.android.apps.photos.contentprovider", "com.relay.automation.fileprovider"))
+        assertFalse(ShareEntryActivity.isSafeExternalShareUri("file", "", "com.relay.automation.fileprovider"))
+        assertFalse(ShareEntryActivity.isSafeExternalShareUri("content", "com.relay.automation.fileprovider", "com.relay.automation.fileprovider"))
+        assertFalse(ShareEntryActivity.isSafeExternalShareUri("content", null, "com.relay.automation.fileprovider"))
+
+        // OpenUrl scheme allowlist guard
+        assertTrue(ActionExecutors.isAllowedOpenUrlScheme("https://example.com/path"))
+        assertTrue(ActionExecutors.isAllowedOpenUrlScheme("http://example.com"))
+        assertTrue(ActionExecutors.isAllowedOpenUrlScheme("mailto:test@example.com"))
+        assertFalse(ActionExecutors.isAllowedOpenUrlScheme("file:///data/data/com.relay.automation/databases/relay.db"))
+        assertFalse(ActionExecutors.isAllowedOpenUrlScheme("content://com.relay.automation.fileprovider/relay_files/a.txt"))
+        assertFalse(ActionExecutors.isAllowedOpenUrlScheme("relay://run?id=tpl_morning_brief"))
+        assertFalse(ActionExecutors.isAllowedOpenUrlScheme("intent:#Intent;end"))
+
+        // Expanded WorkflowRunner trust-boundary privileged block list
+        assertTrue(WorkflowRunner.isPrivilegedBlock(ActionBlock.RunTaskerTask(taskName = "T")))
+        assertTrue(WorkflowRunner.isPrivilegedBlock(ActionBlock.MacroDroidTrigger(targetExpr = "M")))
+        assertTrue(WorkflowRunner.isPrivilegedBlock(ActionBlock.FileOperation(operation = "READ", pathExpr = "a.txt")))
+        assertTrue(WorkflowRunner.isPrivilegedBlock(ActionBlock.GetLocation()))
+        assertTrue(WorkflowRunner.isPrivilegedBlock(ActionBlock.OpenUrl(urlExpr = "https://example.com")))
+        assertFalse(WorkflowRunner.isPrivilegedBlock(ActionBlock.ShowNotification(titleExpr = "Hi", bodyExpr = "Ok")))
+        assertFalse(WorkflowRunner.isPrivilegedBlock(ActionBlock.EvalExpression(expression = "1+1")))
     }
 }

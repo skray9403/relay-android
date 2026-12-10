@@ -1,5 +1,6 @@
 package com.relay.automation.service
 
+import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -9,6 +10,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
@@ -21,6 +23,7 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import com.relay.automation.RelayApplication
 import com.relay.automation.model.TriggerSpec
 import com.relay.automation.model.TypedValue
@@ -68,14 +71,12 @@ class RelayForegroundService : Service() {
                     if (level >= 0 && scale > 0) dispatchBattery((level * 100) / scale)
                 }
                 BluetoothDevice.ACTION_ACL_CONNECTED -> {
-                    @Suppress("DEPRECATION")
-                    val dev = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
-                    dispatchBluetooth(dev?.name.orEmpty(), true)
+                    val dev = IntentCompat.getParcelableExtra(intent, BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                    dispatchBluetooth(safeBluetoothName(context, dev), true)
                 }
                 BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
-                    @Suppress("DEPRECATION")
-                    val dev = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
-                    dispatchBluetooth(dev?.name.orEmpty(), false)
+                    val dev = IntentCompat.getParcelableExtra(intent, BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                    dispatchBluetooth(safeBluetoothName(context, dev), false)
                 }
             }
         }
@@ -361,6 +362,14 @@ class RelayForegroundService : Service() {
                 }
             }
         }
+    }
+
+    private fun safeBluetoothName(context: Context, device: BluetoothDevice?): String {
+        if (device == null) return ""
+        val canRead = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+        if (!canRead) return ""
+        return runCatching { device.name.orEmpty() }.getOrDefault("")
     }
 
     private fun dispatchBluetooth(name: String, connected: Boolean) {

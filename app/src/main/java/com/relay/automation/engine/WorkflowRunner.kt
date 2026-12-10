@@ -47,16 +47,26 @@ class WorkflowRunner(
         return raw.split(delim).filter { it.isNotEmpty() }
     }
 
-    private fun isPrivilegedBlock(block: ActionBlock): Boolean = when (block) {
-        is ActionBlock.ShizukuShell,
-        is ActionBlock.ShizukuToggleRadio,
-        is ActionBlock.RootShell,
-        is ActionBlock.TermuxCommand,
-        is ActionBlock.UiTap,
-        is ActionBlock.UiSwipe,
-        is ActionBlock.SendIntent -> true
-        is ActionBlock.FileOperation -> block.operation.equals("DELETE", ignoreCase = true)
-        else -> false
+    companion object {
+        internal fun isPrivilegedBlock(block: ActionBlock): Boolean = when (block) {
+            is ActionBlock.ShizukuShell,
+            is ActionBlock.ShizukuToggleRadio,
+            is ActionBlock.RootShell,
+            is ActionBlock.TermuxCommand,
+            is ActionBlock.UiTap,
+            is ActionBlock.UiSwipe,
+            is ActionBlock.SendIntent,
+            is ActionBlock.RunTaskerTask,
+            is ActionBlock.MacroDroidTrigger,
+            is ActionBlock.RunTaskerPlugin,
+            is ActionBlock.OpenUrl,
+            is ActionBlock.FileOperation,
+            is ActionBlock.GetLocation,
+            is ActionBlock.ReadCalendar,
+            is ActionBlock.ReadContacts,
+            is ActionBlock.GetClipboard -> true
+            else -> false
+        }
     }
 
     fun hasInteractiveBlock(blocks: List<ActionBlock>): Boolean = blocks.any { b ->

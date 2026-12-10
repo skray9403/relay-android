@@ -3,8 +3,10 @@ package com.relay.automation.service
 import android.app.Activity
 import android.nfc.NdefMessage
 import android.nfc.NfcAdapter
+import android.nfc.Tag
 import android.os.Bundle
 import android.widget.Toast
+import androidx.core.content.IntentCompat
 import com.relay.automation.RelayApplication
 import com.relay.automation.model.TriggerSpec
 import com.relay.automation.model.TypedValue
@@ -16,11 +18,20 @@ class NfcEntryActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val uidBytes = intent?.getByteArrayExtra(NfcAdapter.EXTRA_ID)
+        val action = intent?.action
+        if (action != NfcAdapter.ACTION_NDEF_DISCOVERED && action != NfcAdapter.ACTION_TAG_DISCOVERED) {
+            finish()
+            return
+        }
+        val tag = IntentCompat.getParcelableExtra(intent, NfcAdapter.EXTRA_TAG, Tag::class.java)
+        if (tag == null) {
+            finish()
+            return
+        }
+        val uidBytes = tag.id ?: intent?.getByteArrayExtra(NfcAdapter.EXTRA_ID)
         val tagUid = uidBytes?.joinToString("") { "%02X".format(it) }.orEmpty()
 
-        @Suppress("DEPRECATION")
-        val rawMsgs = intent?.getParcelableArrayExtra(NfcAdapter.EXTRA_NDEF_MESSAGES)
+        val rawMsgs = IntentCompat.getParcelableArrayExtra(intent, NfcAdapter.EXTRA_NDEF_MESSAGES, NdefMessage::class.java)
         val ndefText = rawMsgs
             ?.filterIsInstance<NdefMessage>()
             ?.flatMap { it.records.toList() }
@@ -51,9 +62,10 @@ class NfcEntryActivity : Activity() {
             CoroutineScope(Dispatchers.IO).launch {
                 matched.forEach { wf ->
                     app.runner.run(
-                        wf,
-                        "NFC Tag${if (tagUid.isNotBlank()) " ($tagUid)" else ""}",
-                        if (inputVal.isBlank()) TypedValue.Empty else TypedValue.Text(inputVal)
+                        workflow = wf,
+                        triggerSource = "NFC Tag${if (tagUid.isNotBlank()) " ($tagUid)" else ""}",
+                        initialInput = if (inputVal.isBlank()) TypedValue.Empty else TypedValue.Text(inputVal),
+                        isUntrustedExternal = !wf.allowExternalTrigger
                     )
                 }
             }

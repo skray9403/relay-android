@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -25,10 +26,13 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 class RelayExternalTriggerReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != ACTION_RUN_WORKFLOW) return
+        val senderPkg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) sentFromPackage else null
         val wfId = intent.getStringExtra("workflow_id").orEmpty()
         val wfName = intent.getStringExtra("workflow_name").orEmpty()
         val input = intent.getStringExtra("input").orEmpty()
-        val source = intent.getStringExtra("source").orEmpty().ifBlank { "External Intent" }
+        val baseSource = intent.getStringExtra("source").orEmpty().ifBlank { "External Intent" }
+        val source = if (!senderPkg.isNullOrBlank()) "$baseSource ($senderPkg)" else baseSource
 
         val repo = RelayApplication.instance.repository
         val wf = (repo.getWorkflow(wfId)
@@ -170,9 +174,10 @@ class RelayPluginFireReceiver : BroadcastReceiver() {
         val input = bundle.getString("input").orEmpty()
 
         val repo = RelayApplication.instance.repository
+        val senderPkg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) sentFromPackage else null
         val wf = (repo.getWorkflow(wfId)
             ?: repo.workflows.value.firstOrNull { it.name.equals(wfName, ignoreCase = true) })
-            ?.takeIf { it.enabled }
+            ?.takeIf { it.enabled && it.allowExternalTrigger }
             ?: return
 
         val pending = goAsync()
@@ -181,7 +186,7 @@ class RelayPluginFireReceiver : BroadcastReceiver() {
                 val log = withTimeoutOrNull(9_000L) {
                     RelayApplication.instance.runner.run(
                         workflow = wf,
-                        triggerSource = "Tasker/MacroDroid Plugin",
+                        triggerSource = if (!senderPkg.isNullOrBlank()) "Plugin ($senderPkg)" else "Tasker/MacroDroid Plugin",
                         initialInput = if (input.isNotBlank()) TypedValue.Text(input) else TypedValue.Empty,
                         isUntrustedExternal = true
                     )

@@ -32,6 +32,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.URI
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -270,8 +271,15 @@ class ActionExecutors(
         }
 
         is ActionBlock.OpenUrl -> {
-            val url = ExpressionResolver.resolve(block.urlExpr, ctx)
+            val url = ExpressionResolver.resolve(block.urlExpr, ctx).trim()
+            if (!isAllowedOpenUrlScheme(url)) {
+                throw SecurityException("Blocked disallowed URL scheme in OpenUrl")
+            }
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val resolved = intent.resolveActivity(context.packageManager)
+            if (resolved?.packageName == context.packageName) {
+                throw SecurityException("OpenUrl cannot resolve to Relay's own package")
+            }
             context.startActivity(intent)
             TypedValue.Url(url)
         }
@@ -280,7 +288,7 @@ class ActionExecutors(
             if (block.packageName.equals(context.packageName, ignoreCase = true)) {
                 throw SecurityException("SendIntent cannot target Relay's own package")
             }
-            val intent = Intent(block.action)
+            val intent = Intent(block.action).apply { selector = null }
             if (block.packageName.isNotBlank()) intent.setPackage(block.packageName)
             val uriStr = ExpressionResolver.resolve(block.dataUriExpr, ctx)
             if (uriStr.isNotBlank()) intent.data = Uri.parse(uriStr)
@@ -293,8 +301,16 @@ class ActionExecutors(
                 Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
             ).inv()
             if (block.broadcast) {
+                val receivers = context.packageManager.queryBroadcastReceivers(intent, 0)
+                if (receivers.any { it.activityInfo?.packageName == context.packageName }) {
+                    throw SecurityException("SendIntent broadcast cannot resolve to Relay's own package")
+                }
                 context.sendBroadcast(intent)
             } else {
+                val resolved = intent.resolveActivity(context.packageManager)
+                if (resolved?.packageName == context.packageName) {
+                    throw SecurityException("SendIntent activity cannot resolve to Relay's own package")
+                }
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 context.startActivity(intent)
             }
@@ -631,6 +647,7 @@ class ActionExecutors(
             val p1 = ExpressionResolver.resolve(block.par1Expr, ctx)
             val p2 = ExpressionResolver.resolve(block.par2Expr, ctx)
             val intent = Intent("net.dinglisch.android.tasker.ACTION_TASK").apply {
+                setPackage("net.dinglisch.android.taskerm")
                 putExtra("version_number", "1.0")
                 putExtra("task_name", taskName)
                 val varNames = arrayListOf<String>()
@@ -654,6 +671,7 @@ class ActionExecutors(
                 val finalUrl = if (payload.isNotBlank()) {
                     "$target${sep}payload=${java.net.URLEncoder.encode(payload, "UTF-8")}"
                 } else target
+                RelayHttpClient.assertNotSelfWebhook(finalUrl)
                 val req = Request.Builder().url(finalUrl).get().build()
                 httpClient.newCall(req).execute().use { resp ->
                     val body = RelayHttpClient.readBoundedBody(resp)
@@ -700,5 +718,15 @@ class ActionExecutors(
         }
         if (cur.isNotEmpty()) out.add(cur.toString())
         return out.toTypedArray()
+    }
+
+    companion object {
+        private val ALLOWED_URL_SCHEMES = setOf("http", "https", "mailto", "geo")
+
+        internal fun isAllowedOpenUrlScheme(rawUrl: String): Boolean {
+            val scheme = runCatching { URI(rawUrl.trim()).scheme?.lowercase(Locale.US) }.getOrNull()
+                ?: return false
+            return scheme in ALLOWED_URL_SCHEMES
+        }
     }
 }
