@@ -133,7 +133,7 @@ object CloudSyncManager {
                         }.getOrNull()
                     }
                 }
-                val contentB64 = Base64.encodeToString(encrypted.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+                val contentB64 = Base64.getEncoder().encodeToString(encrypted.toByteArray(Charsets.UTF_8))
                 val putBody = buildJsonObject {
                     put("message", "Relay encrypted backup sync")
                     put("content", contentB64)
@@ -190,7 +190,7 @@ object CloudSyncManager {
                     if (!resp.isSuccessful) throw IllegalStateException("GitHub pull HTTP ${resp.code}: ${body.take(180)}")
                     val contentB64 = json.parseToJsonElement(body).jsonObject["content"]?.jsonPrimitive?.content
                         ?: throw IllegalStateException("Missing content field in GitHub response")
-                    String(Base64.decode(contentB64.replace("\n", ""), Base64.DEFAULT), Charsets.UTF_8)
+                    String(Base64.getDecoder().decode(contentB64.replace("\n", "").replace("\n", "").trim()), Charsets.UTF_8)
                 }
             } else {
                 val reqBuilder = Request.Builder().url(cfg.target).get()
