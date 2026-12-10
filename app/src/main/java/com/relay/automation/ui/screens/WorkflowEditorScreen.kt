@@ -577,8 +577,8 @@ fun WorkflowEditorScreen(
                     if (snap.prevValue.isNotBlank()) {
                         Text("@prev = ${snap.prevValue.take(200)}", style = RelayMonoStyle)
                     }
-                    if (!snap.lastError.isNullOrBlank()) {
-                        Text(snap.lastError, color = MaterialTheme.colorScheme.error)
+                    if (!snap.error.isNullOrBlank()) {
+                        Text(snap.error, color = MaterialTheme.colorScheme.error)
                     }
                 }
             },

@@ -39,6 +39,7 @@ import androidx.core.content.ContextCompat
 import android.app.NotificationManager
 import androidx.compose.ui.unit.Dp
 import com.relay.automation.backend.*
+import com.relay.automation.data.CloudSyncConfig
 import com.relay.automation.data.CloudSyncManager
 import com.relay.automation.data.StarterGallery
 import com.relay.automation.model.*
@@ -898,8 +899,8 @@ private fun QsTilesSheet(
 private fun VariablesAndSyncSheet(
     context: Context,
     variables: List<VariableEntry>,
-    syncCfg: CloudSyncManager.SyncConfig,
-    onSyncCfgChange: (CloudSyncManager.SyncConfig) -> Unit,
+    syncCfg: CloudSyncConfig,
+    onSyncCfgChange: (CloudSyncConfig) -> Unit,
     onSetVariable: (String, String, Boolean) -> Unit,
     onDeleteVariable: (String) -> Unit,
     onExportJson: () -> String,
