@@ -99,9 +99,9 @@ class RelayCoreUnitTests {
                     thenBlocks = listOf(ActionBlock.ShowToast(messageExpr = "OK: @prev")),
                     elseBlocks = listOf(ActionBlock.StopWorkflow())
                 ),
-                ActionBlock.MakePdf(titleExpr = "Report", bodyExpr = "@prev"),
-                ActionBlock.MlKitOcr(imageUriExpr = "%input"),
-                ActionBlock.TermuxCommand(executable = "/data/data/com.termux/files/usr/bin/uname", argsExpr = "-a")
+                ActionBlock.MakePdf(titleExpr = "Report", contentExpr = "@prev"),
+                ActionBlock.OcrExtractText(imageUriExpr = "%input"),
+                ActionBlock.TermuxCommand(executablePath = "/data/data/com.termux/files/usr/bin/uname", argumentsExpr = "-a")
             ),
             exitActions = listOf(ActionBlock.SetDnd(mode = "ALL"))
         )
