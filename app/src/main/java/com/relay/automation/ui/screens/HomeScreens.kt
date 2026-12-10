@@ -1083,7 +1083,7 @@ private fun buildGalleryCatalog(): List<GalleryItem> {
                 constraints = listOf(ConstraintSpec.ChargingRequired(mustBeCharging = false)),
                 actions = listOf(
                     ActionBlock.SetBrightness(percent = 25),
-                    ActionBlock.ShowNotification(title = "Battery saver", message = "Brightness dimmed to 25%.")
+                    ActionBlock.ShowNotification(titleExpr = "Battery saver", bodyExpr = "Brightness dimmed to 25%.")
                 )
             ),
             category = GalleryCategory.POWER,
