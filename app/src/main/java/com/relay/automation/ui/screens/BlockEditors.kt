@@ -67,7 +67,7 @@ fun actionCatalog(): List<Pair<String, ActionBlock>> = listOf(
     "Notification Dismiss / Reply" to ActionBlock.NotificationAction(dismiss = true),
     "Shizuku Toggle Radio" to ActionBlock.ShizukuToggleRadio(target = "MOBILE_DATA", enable = true),
     "Shizuku Shell Command" to ActionBlock.ShizukuShell(),
-    "Run JavaScript (Rhino)" to ActionBlock.RunJavaScript(),
+    "Evaluate Expression (Pure Kotlin)" to ActionBlock.EvalExpression(),
     "Show Floating Overlay Scene" to ActionBlock.ShowOverlayScene(),
     "Fire Tasker/Locale Plugin" to ActionBlock.TaskerPlugin(),
     "Root Shell (su -c)" to ActionBlock.RootShell(),
@@ -894,8 +894,9 @@ fun ActionEditorDialog(
                         OutlinedTextField(value = a.pluginClass, onValueChange = { current = a.copy(pluginClass = it) }, label = { Text("Plugin Activity / Class") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(value = a.blurb, onValueChange = { current = a.copy(blurb = it) }, label = { Text("Label / Blurb") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     }
-                    is ActionBlock.RunJavaScript -> {
-                        OutlinedTextField(value = a.script, onValueChange = { current = a.copy(script = it) }, label = { Text("JavaScript (uses input & vars)") }, minLines = 4, maxLines = 8, modifier = Modifier.fillMaxWidth())
+                    is ActionBlock.EvalExpression -> {
+                        OutlinedTextField(value = a.expression, onValueChange = { current = a.copy(expression = it) }, label = { Text("Pure-Kotlin Pipeline (e.g. {{@prev | trim | upper}})") }, minLines = 3, maxLines = 6, modifier = Modifier.fillMaxWidth())
+                        MagicTokenRow(upstreamBlocks) { tok -> current = a.copy(expression = a.expression + tok) }
                     }
                     is ActionBlock.ShowOverlayScene -> {
                         OutlinedTextField(value = a.titleExpr, onValueChange = { current = a.copy(titleExpr = it) }, label = { Text("Overlay Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())

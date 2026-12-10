@@ -2,21 +2,34 @@ package com.relay.automation.data
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
 import com.relay.automation.model.*
+import com.relay.automation.service.RelayForegroundService
+import com.relay.automation.service.SystemIntegrationManager
 import com.relay.automation.service.TriggerScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 class RelayRepository(context: Context) {
     private val appContext = context.applicationContext
     private val dbHelper = RelayDatabase(appContext)
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    // Compact JSON for fast, small SQLite storage
+    private val dbJson = Json {
+        prettyPrint = false
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    // Readable JSON for user-facing export/import
     val json = Json {
         prettyPrint = true
         ignoreUnknownKeys = true
@@ -48,7 +61,8 @@ class RelayRepository(context: Context) {
             "SELECT payload FROM workflows ORDER BY updated_at DESC", null
         ).use { c ->
             while (c.moveToNext()) {
-                runCatching { json.decodeFromString<Workflow>(c.getString(0)) }
+                val raw = c.getString(0)
+                runCatching { dbJson.decodeFromString<Workflow>(raw) }
                     .onSuccess { list.add(it) }
             }
         }
@@ -61,11 +75,13 @@ class RelayRepository(context: Context) {
             "SELECT var_key, var_value, is_secret, updated_at FROM variables ORDER BY var_key ASC", null
         ).use { c ->
             while (c.moveToNext()) {
+                val isSecret = c.getInt(2) == 1
+                val rawVal = c.getString(1)
                 list.add(
                     VariableEntry(
                         key = c.getString(0),
-                        value = c.getString(1),
-                        isSecret = c.getInt(2) == 1,
+                        value = if (isSecret) SecretVault.decrypt(rawVal) else rawVal,
+                        isSecret = isSecret,
                         updatedAtMs = c.getLong(3)
                     )
                 )
@@ -80,7 +96,7 @@ class RelayRepository(context: Context) {
             "SELECT payload FROM execution_logs ORDER BY timestamp_ms DESC LIMIT 100", null
         ).use { c ->
             while (c.moveToNext()) {
-                runCatching { json.decodeFromString<ExecutionLog>(c.getString(0)) }
+                runCatching { dbJson.decodeFromString<ExecutionLog>(c.getString(0)) }
                     .onSuccess { list.add(it) }
             }
         }
@@ -91,17 +107,23 @@ class RelayRepository(context: Context) {
         val updated = workflow.copy(updatedAtMs = System.currentTimeMillis())
         val cv = ContentValues().apply {
             put("id", updated.id)
-            put("payload", json.encodeToString(updated))
+            put("payload", dbJson.encodeToString(updated))
             put("updated_at", updated.updatedAtMs)
         }
         dbHelper.writableDatabase.insertWithOnConflict(
-            "workflows", null, cv, android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE
+            "workflows", null, cv, SQLiteDatabase.CONFLICT_REPLACE
         )
-        _workflows.value = loadWorkflows()
-        TriggerScheduler.syncAll(appContext, _workflows.value)
-        if (CloudSyncManager.loadConfig(appContext).autoSync) {
-            val snapshot = exportBackupJson(false)
-            CoroutineScope(Dispatchers.IO).launch {
+        // Incremental in-memory StateFlow update instead of full-table reload
+        val nextList = (_workflows.value.filterNot { it.id == updated.id } + updated)
+            .sortedByDescending { it.updatedAtMs }
+        _workflows.value = nextList
+
+        ioScope.launch {
+            TriggerScheduler.syncAll(appContext, nextList)
+            RelayForegroundService.syncServiceState(appContext, nextList)
+            SystemIntegrationManager.syncAll(appContext, nextList)
+            if (CloudSyncManager.loadConfig(appContext).autoSync) {
+                val snapshot = exportBackupJson(false)
                 CloudSyncManager.pushEncryptedBackup(appContext, snapshot)
             }
         }
@@ -122,9 +144,15 @@ class RelayRepository(context: Context) {
     }
 
     fun deleteWorkflow(id: String) {
-        _workflows.value.find { it.id == id }?.let { TriggerScheduler.cancelWorkflow(appContext, it) }
+        val existing = _workflows.value.find { it.id == id }
         dbHelper.writableDatabase.delete("workflows", "id = ?", arrayOf(id))
-        _workflows.value = loadWorkflows()
+        val nextList = _workflows.value.filterNot { it.id == id }
+        _workflows.value = nextList
+        ioScope.launch {
+            existing?.let { TriggerScheduler.cancelWorkflow(appContext, it) }
+            RelayForegroundService.syncServiceState(appContext, nextList)
+            SystemIntegrationManager.syncAll(appContext, nextList)
+        }
     }
 
     fun toggleWorkflow(id: String, enabled: Boolean) {
@@ -137,36 +165,42 @@ class RelayRepository(context: Context) {
     fun setVariable(key: String, value: String, isSecret: Boolean = false) {
         val cleanKey = key.trim().removePrefix("%")
         if (cleanKey.isBlank()) return
+        val now = System.currentTimeMillis()
+        val storedValue = if (isSecret) SecretVault.encrypt(value) else value
         val cv = ContentValues().apply {
             put("var_key", cleanKey)
-            put("var_value", value)
+            put("var_value", storedValue)
             put("is_secret", if (isSecret) 1 else 0)
-            put("updated_at", System.currentTimeMillis())
+            put("updated_at", now)
         }
         dbHelper.writableDatabase.insertWithOnConflict(
-            "variables", null, cv, android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE
+            "variables", null, cv, SQLiteDatabase.CONFLICT_REPLACE
         )
-        _variables.value = loadVariables()
+        val entry = VariableEntry(cleanKey, value, isSecret, now)
+        _variables.value = (_variables.value.filterNot { it.key == cleanKey } + entry).sortedBy { it.key }
     }
 
     fun deleteVariable(key: String) {
         dbHelper.writableDatabase.delete("variables", "var_key = ?", arrayOf(key))
-        _variables.value = loadVariables()
+        _variables.value = _variables.value.filterNot { it.key == key }
     }
 
     fun getGlobalVariablesMap(): Map<String, String> =
         _variables.value.associate { it.key to it.value }
 
     fun recordLog(log: ExecutionLog) {
+        val db = dbHelper.writableDatabase
         val cv = ContentValues().apply {
             put("id", log.id)
-            put("payload", json.encodeToString(log))
+            put("payload", dbJson.encodeToString(log))
             put("timestamp_ms", log.timestampMs)
         }
-        dbHelper.writableDatabase.insertWithOnConflict(
-            "execution_logs", null, cv, android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE
+        db.insertWithOnConflict("execution_logs", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        // Prune SQLite logs beyond latest 200 entries so DB never grows unbounded
+        db.execSQL(
+            "DELETE FROM execution_logs WHERE id NOT IN (SELECT id FROM execution_logs ORDER BY timestamp_ms DESC LIMIT 200)"
         )
-        _logs.value = loadLogs()
+        _logs.value = (listOf(log) + _logs.value.filterNot { it.id == log.id }).take(100)
     }
 
     fun clearLogs() {
@@ -184,7 +218,8 @@ class RelayRepository(context: Context) {
 
     fun importBackupJson(raw: String): Result<Int> = runCatching {
         val bundle = json.decodeFromString<RelayBackupBundle>(raw)
-        bundle.workflows.forEach { upsertWorkflow(it) }
+        // Security: imported workflows default to allowExternalTrigger = false
+        bundle.workflows.forEach { upsertWorkflow(it.copy(allowExternalTrigger = false)) }
         bundle.variables.forEach { setVariable(it.key, it.value, it.isSecret) }
         bundle.workflows.size
     }
@@ -235,14 +270,16 @@ class RelayRepository(context: Context) {
             ),
             Workflow(
                 id = "preset_js_transform",
-                name = "Share Text -> JS Formatter",
-                description = "Phase 3 Power Shortcut: Receive Share Sheet text, run Rhino JS, copy & show overlay.",
-                kind = WorkflowKind.MACRO,
+                name = "Share Text -> Text Formatter",
+                description = "Pure-Kotlin Shortcut: Receive Share Sheet text, transform via sandboxed pipeline, copy & toast.",
+                kind = WorkflowKind.SHORTCUT,
                 enabled = true,
                 accentHex = 0xFFC62828,
                 triggers = listOf(TriggerSpec.ShareSheet(mimeFilter = "text/*"), TriggerSpec.Manual()),
                 actions = listOf(
-                    ActionBlock.RunJavaScript(script = "var s = String(input || 'Relay Ready'); s.trim().toUpperCase() + ' [' + s.length + ' chars]';"),
+                    ActionBlock.EvalExpression(
+                        expression = "{{@prev | default(Relay Ready) | trim | upper}} [{{@prev | default(Relay Ready) | trim | len}} chars]"
+                    ),
                     ActionBlock.ClipboardAction(write = true, textExpr = "@prev"),
                     ActionBlock.ShowToast(messageExpr = "Formatted: @prev")
                 )

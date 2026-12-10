@@ -20,7 +20,7 @@ android {
         minSdk = 29
         targetSdk = 37
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 10
-        versionName = "2.1.1"
+        versionName = "2.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -111,7 +111,6 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
-    implementation(libs.rhino)
     implementation(libs.mlkit.text.recognition)
 
     testImplementation("junit:junit:4.13.2")

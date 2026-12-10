@@ -51,6 +51,7 @@
         android:icon="@android:drawable/ic_menu_manage"
         android:label="@string/app_name"
         android:supportsRtl="true"
+        android:enableOnBackInvokedCallback="true"
         android:theme="@style/Theme.Relay">
 
         <activity
@@ -68,6 +69,12 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="relay" android:host="run" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
 
         <!-- Apple Shortcuts-style Share Sheet Entry Point -->
@@ -225,7 +232,6 @@
             android:label="@string/widget_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.relay.automation.ACTION_RUN_WIDGET" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -234,7 +240,7 @@
         <!-- v1.4.0: Termux Two-Way Result Callback -->
         <receiver
             android:name=".backend.TermuxResultReceiver"
-            android:exported="true" />
+            android:exported="false" />
 
         <!-- v1.4.0: External Trigger (Termux CLI / MacroDroid / Tasker Send Intent) -->
         <receiver

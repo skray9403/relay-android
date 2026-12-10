@@ -2,6 +2,7 @@ package com.relay.automation.service
 
 import android.net.Uri
 import com.relay.automation.RelayApplication
+import com.relay.automation.data.SecretVault
 import com.relay.automation.model.TriggerSpec
 import com.relay.automation.model.TypedValue
 import kotlinx.coroutines.CoroutineScope
@@ -12,6 +13,8 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 
@@ -25,12 +28,12 @@ class WebhookServer(private val scope: CoroutineScope, private val port: Int = 8
             runCatching {
                 val ss = ServerSocket().apply {
                     reuseAddress = true
-                    bind(java.net.InetSocketAddress(java.net.InetAddress.getByName("127.0.0.1"), port))
+                    bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port))
                 }
                 serverSocket = ss
                 while (isActive && !ss.isClosed) {
                     val client = runCatching { ss.accept() }.getOrNull() ?: break
-                    launch(Dispatchers.IO) { handleClient(client) }
+                    launch(Dispatchers.IO) { runCatching { handleClient(client) } }
                 }
             }
         }
@@ -45,23 +48,38 @@ class WebhookServer(private val scope: CoroutineScope, private val port: Int = 8
 
     private suspend fun handleClient(socket: Socket) {
         socket.use { s ->
+            s.soTimeout = CLIENT_TIMEOUT_MS
             val reader = BufferedReader(InputStreamReader(s.getInputStream()))
             val requestLine = reader.readLine() ?: return
             val parts = requestLine.split(" ")
-            val method = parts.getOrNull(0) ?: "GET"
+            val method = parts.getOrNull(0)?.uppercase() ?: "GET"
             val rawPath = parts.getOrNull(1) ?: "/"
 
             var contentLength = 0
-            while (true) {
+            var providedToken = ""
+            var headerLines = 0
+            while (headerLines < MAX_HEADER_LINES) {
                 val line = reader.readLine() ?: break
                 if (line.isEmpty()) break
-                if (line.startsWith("Content-Length:", ignoreCase = true)) {
-                    contentLength = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                headerLines++
+                when {
+                    line.startsWith("Content-Length:", ignoreCase = true) -> {
+                        contentLength = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                    }
+                    line.startsWith("Authorization:", ignoreCase = true) -> {
+                        val v = line.substringAfter(":").trim()
+                        if (v.startsWith("Bearer ", ignoreCase = true)) {
+                            providedToken = v.substring(7).trim()
+                        }
+                    }
+                    line.startsWith("X-Relay-Token:", ignoreCase = true) -> {
+                        providedToken = line.substringAfter(":").trim()
+                    }
                 }
             }
 
             val body = if (contentLength > 0) {
-                val buf = CharArray(contentLength.coerceAtMost(65536))
+                val buf = CharArray(contentLength.coerceAtMost(MAX_BODY_CHARS))
                 val read = reader.read(buf, 0, buf.size)
                 if (read > 0) String(buf, 0, read) else ""
             } else ""
@@ -69,28 +87,47 @@ class WebhookServer(private val scope: CoroutineScope, private val port: Int = 8
             val uri = Uri.parse("http://localhost$rawPath")
             val pathSegments = uri.pathSegments
             if (pathSegments.size >= 2 && pathSegments[0] == "run") {
+                val app = RelayApplication.instance
+                val expectedToken = SecretVault.getOrCreateWebhookToken(app)
+                if (!SecretVault.constantTimeEquals(providedToken, expectedToken)) {
+                    writeResponse(
+                        s,
+                        401,
+                        JSONObject().put("error", "Unauthorized: provide Authorization: Bearer <token>").toString()
+                    )
+                    return
+                }
+
                 val target = pathSegments[1]
                 val queryInput = uri.getQueryParameter("input").orEmpty()
                 val inputStr = body.ifBlank { queryInput }
-                val app = RelayApplication.instance
                 val wf = app.repository.workflows.value.firstOrNull { wf ->
                     wf.enabled && (
-                        wf.id == target ||
-                            wf.triggers.any {
-                                (it is TriggerSpec.Webhook && it.slug.equals(target, ignoreCase = true)) ||
-                                    (it is TriggerSpec.DeepLink && it.slug.equals(target, ignoreCase = true))
-                            }
-                        )
+                        wf.triggers.any {
+                            (it is TriggerSpec.Webhook && it.slug.equals(target, ignoreCase = true)) ||
+                                (it is TriggerSpec.DeepLink && it.slug.equals(target, ignoreCase = true))
+                        } || (wf.id == target && (wf.allowExternalTrigger || wf.triggers.any { it is TriggerSpec.Webhook }))
+                    )
                 }
 
                 if (wf == null) {
-                    writeResponse(s, 404, JSONObject().put("error", "Workflow not found").put("target", target).toString())
+                    writeResponse(s, 404, JSONObject().put("error", "Workflow not found or not webhook-enabled").put("target", target).toString())
+                    return
+                }
+
+                val typedInput = if (inputStr.isBlank()) TypedValue.Empty else TypedValue.Text(inputStr)
+                if (app.runner.hasInteractiveBlock(wf.actions)) {
+                    scope.launch(Dispatchers.IO) {
+                        app.runner.run(wf, "HTTP Webhook ($method)", typedInput)
+                    }
+                    val resp = JSONObject()
+                        .put("status", "accepted")
+                        .put("workflow", wf.name)
+                        .put("note", "Interactive workflow dispatched asynchronously")
+                        .toString()
+                    writeResponse(s, 202, resp)
                 } else {
-                    val log = app.runner.run(
-                        wf,
-                        "HTTP Webhook ($method)",
-                        if (inputStr.isBlank()) TypedValue.Empty else TypedValue.Text(inputStr)
-                    )
+                    val log = app.runner.run(wf, "HTTP Webhook ($method)", typedInput)
                     val resp = JSONObject()
                         .put("status", "triggered")
                         .put("workflow", wf.name)
@@ -102,7 +139,8 @@ class WebhookServer(private val scope: CoroutineScope, private val port: Int = 8
             } else {
                 val info = JSONObject()
                     .put("service", "Relay Webhook Server")
-                    .put("usage", "GET or POST /run/<workflowId_or_slug>?input=...")
+                    .put("auth", "Authorization: Bearer <token> required on /run/*")
+                    .put("usage", "POST /run/<workflowId_or_slug>")
                     .toString()
                 writeResponse(s, 200, info)
             }
@@ -110,7 +148,12 @@ class WebhookServer(private val scope: CoroutineScope, private val port: Int = 8
     }
 
     private fun writeResponse(socket: Socket, code: Int, jsonBody: String) {
-        val statusText = if (code == 200) "OK" else "Not Found"
+        val statusText = when (code) {
+            200 -> "OK"
+            202 -> "Accepted"
+            401 -> "Unauthorized"
+            else -> "Not Found"
+        }
         val bytes = jsonBody.toByteArray(Charsets.UTF_8)
         val headers = "HTTP/1.1 $code $statusText\r\n" +
             "Content-Type: application/json; charset=utf-8\r\n" +
@@ -121,5 +164,11 @@ class WebhookServer(private val scope: CoroutineScope, private val port: Int = 8
             write(bytes)
             flush()
         }
+    }
+
+    companion object {
+        private const val CLIENT_TIMEOUT_MS = 5_000
+        private const val MAX_HEADER_LINES = 64
+        private const val MAX_BODY_CHARS = 65_536
     }
 }

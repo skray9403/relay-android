@@ -21,6 +21,7 @@ import android.view.KeyEvent
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.relay.automation.backend.*
+import com.relay.automation.data.RelayHttpClient
 import com.relay.automation.data.RelayRepository
 import com.relay.automation.model.ActionBlock
 import com.relay.automation.model.TypedValue
@@ -40,13 +41,13 @@ class ActionExecutors(
     private val repository: RelayRepository,
     private val promptBus: InteractivePromptBus
 ) {
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .build()
-
+    private val httpClient get() = RelayHttpClient.client
     private val mainHandler = Handler(Looper.getMainLooper())
     private var torchEnabled = false
+    @Volatile
+    private var sharedTts: TextToSpeech? = null
+    @Volatile
+    private var ttsReady = false
 
     suspend fun execute(block: ActionBlock, ctx: ExecutionContext): TypedValue = when (block) {
         is ActionBlock.SetVariable -> {
@@ -163,11 +164,18 @@ class ActionExecutors(
         is ActionBlock.SpeakText -> {
             val text = ExpressionResolver.resolve(block.textExpr, ctx)
             withContext(Dispatchers.Main) {
-                var tts: TextToSpeech? = null
-                tts = TextToSpeech(context) { status ->
-                    if (status == TextToSpeech.SUCCESS) {
-                        tts?.language = Locale.getDefault()
-                        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "relay_tts")
+                val existing = sharedTts
+                if (existing != null && ttsReady) {
+                    existing.speak(text, TextToSpeech.QUEUE_FLUSH, null, "relay_tts")
+                } else {
+                    sharedTts?.shutdown()
+                    ttsReady = false
+                    sharedTts = TextToSpeech(context.applicationContext) { status ->
+                        if (status == TextToSpeech.SUCCESS) {
+                            ttsReady = true
+                            sharedTts?.language = Locale.getDefault()
+                            sharedTts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "relay_tts")
+                        }
                     }
                 }
             }
@@ -176,6 +184,7 @@ class ActionExecutors(
 
         is ActionBlock.HttpRequest -> {
             val url = ExpressionResolver.resolve(block.urlExpr, ctx)
+            RelayHttpClient.assertNotSelfWebhook(url)
             val bodyStr = ExpressionResolver.resolve(block.bodyExpr, ctx)
             val builder = Request.Builder().url(url)
             block.headers.forEach { (k, v) -> builder.addHeader(k, ExpressionResolver.resolve(v, ctx)) }
@@ -186,7 +195,7 @@ class ActionExecutors(
                 builder.method(method, null)
             }
             httpClient.newCall(builder.build()).execute().use { resp ->
-                val text = resp.body?.string().orEmpty()
+                val text = RelayHttpClient.readBoundedBody(resp)
                 ctx.localVars["http_status"] = resp.code.toString()
                 if (text.trimStart().startsWith("{") || text.trimStart().startsWith("[")) {
                     TypedValue.Json(text)
@@ -268,11 +277,21 @@ class ActionExecutors(
         }
 
         is ActionBlock.SendIntent -> {
+            if (block.packageName.equals(context.packageName, ignoreCase = true)) {
+                throw SecurityException("SendIntent cannot target Relay's own package")
+            }
             val intent = Intent(block.action)
             if (block.packageName.isNotBlank()) intent.setPackage(block.packageName)
             val uriStr = ExpressionResolver.resolve(block.dataUriExpr, ctx)
             if (uriStr.isNotBlank()) intent.data = Uri.parse(uriStr)
             block.extras.forEach { (k, v) -> intent.putExtra(k, ExpressionResolver.resolve(v, ctx)) }
+            // Strip any URI permission grant flags for defense in depth
+            intent.flags = intent.flags and (
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+            ).inv()
             if (block.broadcast) {
                 context.sendBroadcast(intent)
             } else {
@@ -379,7 +398,7 @@ class ActionExecutors(
             TypedValue.Text(ShizukuBackend.toggleRadio(block.target, block.enable))
         }
 
-        // --- Phase 3: Tasker Plugin, Rhino JS, Overlay Scene, Root ---
+        // --- Phase 3: Tasker Plugin, Pure-Kotlin Expression, Overlay Scene, Root ---
         is ActionBlock.TaskerPlugin -> {
             val resolvedExtras = block.extras.mapValues { ExpressionResolver.resolve(it.value, ctx) }
             val res = TaskerPluginHost.fireSettingAndAwait(context, block.pluginPackage, block.pluginClass, resolvedExtras)
@@ -391,8 +410,8 @@ class ActionExecutors(
             TypedValue.Text(out)
         }
 
-        is ActionBlock.RunJavaScript -> {
-            val out = JavaScriptBackend.evaluate(block.script, ctx)
+        is ActionBlock.EvalExpression -> {
+            val out = KotlinExpressionEngine.evaluate(block.expression, ctx)
             TypedValue.Text(out)
         }
 
@@ -418,7 +437,7 @@ class ActionExecutors(
             val mediaType = "application/json; charset=utf-8".toMediaType()
             if (block.provider.equals("GEMINI", ignoreCase = true)) {
                 if (apiKey.isBlank()) {
-                    throw IllegalStateException("Set global variable %$keyName with your Gemini API key in Power Console")
+                    throw IllegalStateException("Set global variable %$keyName with your Gemini API key in Settings")
                 }
                 val url = block.endpointUrl.ifBlank {
                     "https://generativelanguage.googleapis.com/v1beta/models/${block.model}:generateContent?key=$apiKey"
@@ -437,7 +456,7 @@ class ActionExecutors(
                 }.toString()
                 val req = Request.Builder().url(url).post(payload.toRequestBody(mediaType)).build()
                 httpClient.newCall(req).execute().use { resp ->
-                    val raw = resp.body?.string().orEmpty()
+                    val raw = RelayHttpClient.readBoundedBody(resp)
                     ctx.localVars["http_status"] = resp.code.toString()
                     if (!resp.isSuccessful) throw IllegalStateException("Gemini HTTP ${resp.code}: ${raw.take(200)}")
                     val parsed = Json.parseToJsonElement(raw).jsonObject
@@ -462,7 +481,7 @@ class ActionExecutors(
                 val reqBuilder = Request.Builder().url(url).post(payload.toRequestBody(mediaType))
                 if (apiKey.isNotBlank()) reqBuilder.addHeader("Authorization", "Bearer $apiKey")
                 httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                    val raw = resp.body?.string().orEmpty()
+                    val raw = RelayHttpClient.readBoundedBody(resp)
                     ctx.localVars["http_status"] = resp.code.toString()
                     if (!resp.isSuccessful) throw IllegalStateException("AI HTTP ${resp.code}: ${raw.take(200)}")
                     val parsed = Json.parseToJsonElement(raw).jsonObject
@@ -509,7 +528,7 @@ class ActionExecutors(
                 .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
             if (token.isNotBlank()) reqBuilder.addHeader("Authorization", "Bearer $token")
             httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
+                val raw = RelayHttpClient.readBoundedBody(resp)
                 ctx.localVars["http_status"] = resp.code.toString()
                 if (!resp.isSuccessful) throw IllegalStateException("Desktop Bridge HTTP ${resp.code}: ${raw.take(200)}")
                 TypedValue.Text(raw.ifBlank { "OK (${resp.code})" })
@@ -637,7 +656,7 @@ class ActionExecutors(
                 } else target
                 val req = Request.Builder().url(finalUrl).get().build()
                 httpClient.newCall(req).execute().use { resp ->
-                    val body = resp.body?.string().orEmpty()
+                    val body = RelayHttpClient.readBoundedBody(resp)
                     if (!resp.isSuccessful) throw IllegalStateException("MacroDroid webhook HTTP ${resp.code}")
                     TypedValue.Text(body.ifBlank { "MacroDroid webhook OK (${resp.code})" })
                 }

@@ -2,8 +2,10 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="relay_cloud_sync.xml" />
+        <exclude domain="sharedpref" path="relay_security_vault.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="relay_cloud_sync.xml" />
+        <exclude domain="sharedpref" path="relay_security_vault.xml" />
     </device-transfer>
 </data-extraction-rules>

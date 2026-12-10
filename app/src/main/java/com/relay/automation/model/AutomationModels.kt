@@ -605,13 +605,13 @@ sealed class ActionBlock {
         override val phase get() = 3
     }
 
-    @Serializable @SerialName("run_js")
-    data class RunJavaScript(
+    @Serializable @SerialName("eval_expr")
+    data class EvalExpression(
         override val id: String = UUID.randomUUID().toString(),
-        val script: String = "var out = String(input).toUpperCase(); out;"
+        val expression: String = "{{@prev | default(Relay Ready) | trim | upper}}"
     ) : ActionBlock() {
-        override val label get() = "Run JavaScript"
-        override val phase get() = 3
+        override val label get() = "Evaluate Expression"
+        override val phase get() = 1
     }
 
     @Serializable @SerialName("overlay_scene")
@@ -877,6 +877,7 @@ data class Workflow(
     val constraints: List<ConstraintSpec> = emptyList(),
     val actions: List<ActionBlock> = emptyList(),
     val exitActions: List<ActionBlock> = emptyList(),
+    val allowExternalTrigger: Boolean = false,
     val updatedAtMs: Long = System.currentTimeMillis()
 )
 

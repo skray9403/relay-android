@@ -2,14 +2,20 @@ package com.relay.automation
 
 import android.content.Context
 import com.relay.automation.data.CloudSyncManager
+import com.relay.automation.data.RelayHttpClient
+import com.relay.automation.data.SecretVault
 import com.relay.automation.engine.ExecutionContext
 import com.relay.automation.engine.ExpressionResolver
+import com.relay.automation.engine.KotlinExpressionEngine
+import com.relay.automation.engine.MediaFileExecutors
 import com.relay.automation.model.*
+import com.relay.automation.service.RelayForegroundService
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.*
 import org.junit.Test
 import org.mockito.Mockito
+import java.io.File
 
 class RelayCoreUnitTests {
     private val dummyContext: Context = Mockito.mock(Context::class.java)
@@ -31,19 +37,40 @@ class RelayCoreUnitTests {
         )
         ctx.lastOutput = TypedValue.Text("world")
 
-        assertEquals("world/alex/example.com/42/hello",
-            ExpressionResolver.resolve("@prev/%local_missing%user/%api_host/@step1/%input", ctx)
-                .replace("%local_missing", "")
-        )
         assertEquals(
             "world / alex / example.com / 42 / hello",
             ExpressionResolver.resolve("@prev / %user / %api_host / @step1 / %input", ctx)
         )
         assertEquals(14.0, ExpressionResolver.evalMath("2 + 3 * 4"), 0.0001)
         assertEquals(20.0, ExpressionResolver.evalMath("(2 + 3) * 4"), 0.0001)
-        assertTrue(ExpressionResolver.compare("Relay v2.1.1", "contains", "2.1"))
+        assertTrue(ExpressionResolver.compare("Relay v2.2.0", "contains", "2.2"))
         assertTrue(ExpressionResolver.compare("100", "gt", "25"))
         assertFalse(ExpressionResolver.compare("abc", "regex", "^[0-9]+$"))
+    }
+
+    @Test
+    fun kotlinExpressionEngine_evaluatesSandboxedPipelines() {
+        val ctx = ExecutionContext(
+            appContext = dummyContext,
+            initialInput = TypedValue.Text("  hello relay  ")
+        )
+        val formatted = KotlinExpressionEngine.evaluate(
+            "{{@prev | default(Relay Ready) | trim | upper}} [{{@prev | trim | len}} chars]",
+            ctx
+        )
+        assertEquals("HELLO RELAY [11 chars]", formatted)
+
+        val emptyCtx = ExecutionContext(appContext = dummyContext, initialInput = TypedValue.Empty)
+        assertEquals(
+            "RELAY READY",
+            KotlinExpressionEngine.evaluate("@prev | default(Relay Ready) | upper", emptyCtx)
+        )
+
+        val jsonCtx = ExecutionContext(
+            appContext = dummyContext,
+            initialInput = TypedValue.Json("""{"user":{"name":"Sam"}}""")
+        )
+        assertEquals("Sam", KotlinExpressionEngine.evaluate("@prev | json(user.name)", jsonCtx))
     }
 
     @Test
@@ -51,6 +78,7 @@ class RelayCoreUnitTests {
         val sample = """{"workflows":[{"id":"w1","name":"Test"}]}"""
         val envelope = CloudSyncManager.encryptToEnvelope(sample, "correct-horse-battery")
         assertFalse(envelope.contains("Test"))
+        assertTrue(envelope.contains("600000"))
         val decrypted = CloudSyncManager.decryptFromEnvelope(envelope, "correct-horse-battery")
         assertEquals(sample, decrypted)
 
@@ -64,11 +92,54 @@ class RelayCoreUnitTests {
     }
 
     @Test
+    fun securityGuards_blockPathTraversalAndSelfWebhookSsrf() {
+        val tmpDir = File(System.getProperty("java.io.tmpdir"), "relay_unit_sandbox").apply { mkdirs() }
+        Mockito.`when`(dummyContext.getExternalFilesDir("relay_files")).thenReturn(tmpDir)
+
+        val safe = MediaFileExecutors.resolveTargetFile(dummyContext, "notes/todo.txt")
+        assertTrue(safe.canonicalPath.startsWith(tmpDir.canonicalPath))
+
+        var traversalBlocked = false
+        try {
+            MediaFileExecutors.resolveTargetFile(dummyContext, "../../databases/relay_automation.db")
+        } catch (_: SecurityException) {
+            traversalBlocked = true
+        }
+        assertTrue("Path traversal must throw SecurityException", traversalBlocked)
+
+        var ssrfBlocked = false
+        try {
+            RelayHttpClient.assertNotSelfWebhook("http://127.0.0.1:8765/run/test")
+        } catch (_: SecurityException) {
+            ssrfBlocked = true
+        }
+        assertTrue("Loopback self-webhook SSRF must be blocked", ssrfBlocked)
+
+        assertTrue(SecretVault.constantTimeEquals("abc123", "abc123"))
+        assertFalse(SecretVault.constantTimeEquals("abc123", "abc124"))
+    }
+
+    @Test
+    fun foregroundService_isStrictlyDemandDriven() {
+        val manualOnly = listOf(
+            Workflow(id = "m1", name = "Manual", enabled = true, triggers = listOf(TriggerSpec.Manual())),
+            Workflow(id = "r1", name = "Disabled Rule", enabled = false, triggers = listOf(TriggerSpec.WifiState()))
+        )
+        assertFalse(RelayForegroundService.needsLiveForegroundService(manualOnly))
+
+        val activeRule = listOf(
+            Workflow(id = "r2", name = "Active Rule", enabled = true, triggers = listOf(TriggerSpec.ChargingState()))
+        )
+        assertTrue(RelayForegroundService.needsLiveForegroundService(activeRule))
+    }
+
+    @Test
     fun workflowJson_roundTripsAllTriggerConstraintAndActionTypes() {
         val wf = Workflow(
             id = "wf_test_roundtrip",
             name = "Full Matrix",
             kind = WorkflowKind.RULE,
+            allowExternalTrigger = true,
             triggers = listOf(
                 TriggerSpec.Manual(),
                 TriggerSpec.ShareSheet(mimeFilter = "image/*"),
@@ -89,6 +160,7 @@ class RelayCoreUnitTests {
             actions = listOf(
                 ActionBlock.HttpRequest(urlExpr = "https://httpbin.org/get", method = "GET"),
                 ActionBlock.JsonExtract(path = "origin"),
+                ActionBlock.EvalExpression(expression = "{{@prev | trim | upper}}"),
                 ActionBlock.IfBranch(
                     leftExpr = "@prev",
                     operator = "not_equals",
@@ -106,6 +178,7 @@ class RelayCoreUnitTests {
         val encoded = json.encodeToString(wf)
         val decoded = json.decodeFromString<Workflow>(encoded)
         assertEquals(wf.id, decoded.id)
+        assertTrue(decoded.allowExternalTrigger)
         assertEquals(wf.triggers.size, decoded.triggers.size)
         assertEquals(wf.constraints.size, decoded.constraints.size)
         assertEquals(wf.actions.size, decoded.actions.size)

@@ -11,10 +11,12 @@ import com.relay.automation.model.TriggerSpec
 import com.relay.automation.model.TypedValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 class RelayNotificationListener : NotificationListenerService() {
-    private val scope = CoroutineScope(Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onListenerConnected() {
         super.onListenerConnected()
@@ -24,6 +26,12 @@ class RelayNotificationListener : NotificationListenerService() {
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
         if (instance === this) instance = null
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (instance === this) instance = null
+        scope.cancel()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {

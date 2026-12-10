@@ -40,13 +40,15 @@ object MediaFileExecutors {
         return dir
     }
 
-    private fun resolveTargetFile(context: Context, rawPath: String): File {
-        val trimmed = rawPath.trim()
-        return if (trimmed.startsWith("/")) {
-            File(trimmed)
-        } else {
-            File(relayRoot(context), trimmed.ifBlank { "output.txt" })
+    internal fun resolveTargetFile(context: Context, rawPath: String): File {
+        val root = relayRoot(context).canonicalFile
+        val trimmed = rawPath.trim().removePrefix("/")
+        val candidate = File(root, trimmed.ifBlank { "output.txt" }).canonicalFile
+        val rootPrefix = root.path + File.separator
+        if (candidate.path != root.path && !candidate.path.startsWith(rootPrefix)) {
+            throw SecurityException("Path traversal blocked: file access is confined to Relay sandbox directory")
         }
+        return candidate
     }
 
     fun executeFileOperation(context: Context, block: ActionBlock.FileOperation, ctx: ExecutionContext): TypedValue {
@@ -133,8 +135,16 @@ object MediaFileExecutors {
         } else {
             Uri.fromFile(resolveTargetFile(context, trimmed))
         }
-        val bmp = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
-            ?: BitmapFactory.decodeFile(uri.path)
+        val maxDim = 2048
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        var sample = 1
+        while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val bmp = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+            ?: BitmapFactory.decodeFile(uri.path, opts)
             ?: throw IllegalStateException("Could not decode image from $trimmed")
         return bmp
     }

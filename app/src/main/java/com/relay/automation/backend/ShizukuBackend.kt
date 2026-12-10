@@ -2,11 +2,14 @@ package com.relay.automation.backend
 
 import android.content.pm.PackageManager
 import rikka.shizuku.Shizuku
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.io.InputStream
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 object ShizukuBackend {
+    private const val SHELL_TIMEOUT_SECONDS = 15L
+    private const val MAX_OUTPUT_BYTES = 256 * 1024 // 256 KB cap
+
     fun isAvailable(): Boolean = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
 
     fun hasPermission(): Boolean = runCatching {
@@ -23,7 +26,6 @@ object ShizukuBackend {
         if (!hasPermission()) {
             throw SecurityException("Shizuku is not running or permission not granted")
         }
-        // Uses Shizuku's privileged newProcess via reflection for compatibility across Shizuku 13.x
         val method = Shizuku::class.java.getDeclaredMethod(
             "newProcess",
             Array<String>::class.java,
@@ -31,10 +33,38 @@ object ShizukuBackend {
             String::class.java
         ).apply { isAccessible = true }
         val proc = method.invoke(null, arrayOf("sh", "-c", command), null, null) as Process
-        val out = BufferedReader(InputStreamReader(proc.inputStream)).readText()
-        val err = BufferedReader(InputStreamReader(proc.errorStream)).readText()
-        proc.waitFor()
+        return readProcessSafely(proc)
+    }
+
+    internal fun readProcessSafely(proc: Process): String {
+        val outBuf = StringBuilder()
+        val errBuf = StringBuilder()
+        val tOut = Thread { readBounded(proc.inputStream, outBuf) }.apply { isDaemon = true; start() }
+        val tErr = Thread { readBounded(proc.errorStream, errBuf) }.apply { isDaemon = true; start() }
+
+        val finished = proc.waitFor(SHELL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        if (!finished) {
+            proc.destroyForcibly()
+            throw IllegalStateException("Shell command timed out after ${SHELL_TIMEOUT_SECONDS}s")
+        }
+        tOut.join(1000)
+        tErr.join(1000)
+        val out = outBuf.toString()
+        val err = errBuf.toString()
         return (out + if (err.isNotBlank()) "\n$err" else "").trim()
+    }
+
+    private fun readBounded(stream: InputStream, target: StringBuilder) {
+        runCatching {
+            val buf = ByteArray(4096)
+            var total = 0
+            while (total < MAX_OUTPUT_BYTES) {
+                val n = stream.read(buf, 0, minOf(buf.size, MAX_OUTPUT_BYTES - total))
+                if (n <= 0) break
+                target.append(String(buf, 0, n, Charsets.UTF_8))
+                total += n
+            }
+        }
     }
 
     fun toggleRadio(target: String, enable: Boolean): String {

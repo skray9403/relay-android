@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
+import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -19,29 +20,40 @@ data class TermuxCommandResult(
 
 object TermuxResultBus {
     private val seq = AtomicInteger(1000)
-    private val pending = ConcurrentHashMap<Int, CompletableDeferred<TermuxCommandResult>>()
+    private val rng = SecureRandom()
+    private val pending = ConcurrentHashMap<Int, Pair<String, CompletableDeferred<TermuxCommandResult>>>()
 
     fun nextId(): Int = seq.incrementAndGet()
 
-    fun register(execId: Int): CompletableDeferred<TermuxCommandResult> {
+    fun nextNonce(): String {
+        val bytes = ByteArray(16).also { rng.nextBytes(it) }
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    fun register(execId: Int, nonce: String): CompletableDeferred<TermuxCommandResult> {
         val d = CompletableDeferred<TermuxCommandResult>()
-        pending[execId] = d
+        pending[execId] = nonce to d
         return d
     }
 
-    fun complete(execId: Int, result: TermuxCommandResult) {
-        pending.remove(execId)?.complete(result)
+    fun complete(execId: Int, nonce: String, result: TermuxCommandResult) {
+        val entry = pending[execId] ?: return
+        if (entry.first != nonce) return // Reject spoofed/mismatched callback
+        if (pending.remove(execId, entry)) {
+            entry.second.complete(result)
+        }
     }
 
     fun cancel(execId: Int) {
-        pending.remove(execId)?.cancel()
+        pending.remove(execId)?.second?.cancel()
     }
 }
 
 class TermuxResultReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val execId = intent.getIntExtra(EXTRA_EXEC_ID, -1)
-        if (execId == -1) return
+        val nonce = intent.getStringExtra(EXTRA_NONCE).orEmpty()
+        if (execId == -1 || nonce.isBlank()) return
         val resultBundle = intent.getBundleExtra("result")
         val stdout = resultBundle?.getString("stdout").orEmpty()
         val stderr = resultBundle?.getString("stderr").orEmpty()
@@ -50,6 +62,7 @@ class TermuxResultReceiver : BroadcastReceiver() {
         val errMsg = resultBundle?.getString("errmsg").orEmpty()
         TermuxResultBus.complete(
             execId,
+            nonce,
             TermuxCommandResult(
                 stdout = stdout,
                 stderr = stderr,
@@ -62,6 +75,7 @@ class TermuxResultReceiver : BroadcastReceiver() {
 
     companion object {
         const val EXTRA_EXEC_ID = "relay_termux_exec_id"
+        const val EXTRA_NONCE = "relay_termux_nonce"
     }
 }
 
@@ -78,7 +92,8 @@ object TermuxBridge {
         timeoutMs: Long = 30_000L
     ): TermuxCommandResult {
         val execId = TermuxResultBus.nextId()
-        val deferred = if (waitForResult) TermuxResultBus.register(execId) else null
+        val nonce = TermuxResultBus.nextNonce()
+        val deferred = if (waitForResult) TermuxResultBus.register(execId, nonce) else null
 
         val intent = Intent("com.termux.RUN_COMMAND").apply {
             setClassName("com.termux", "com.termux.app.RunCommandService")
@@ -89,6 +104,7 @@ object TermuxBridge {
             if (waitForResult) {
                 val callbackIntent = Intent(context, TermuxResultReceiver::class.java).apply {
                     putExtra(TermuxResultReceiver.EXTRA_EXEC_ID, execId)
+                    putExtra(TermuxResultReceiver.EXTRA_NONCE, nonce)
                 }
                 val pi = PendingIntent.getBroadcast(
                     context,

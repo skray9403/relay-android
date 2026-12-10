@@ -21,6 +21,7 @@ import com.relay.automation.model.Workflow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class RelayExternalTriggerReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -30,18 +31,22 @@ class RelayExternalTriggerReceiver : BroadcastReceiver() {
         val source = intent.getStringExtra("source").orEmpty().ifBlank { "External Intent" }
 
         val repo = RelayApplication.instance.repository
-        val wf = repo.getWorkflow(wfId)
-            ?: repo.workflows.value.firstOrNull { it.name.equals(wfName, ignoreCase = true) }
+        val wf = (repo.getWorkflow(wfId)
+            ?: repo.workflows.value.firstOrNull { it.name.equals(wfName, ignoreCase = true) })
+            ?.takeIf { it.enabled && it.allowExternalTrigger }
             ?: return
 
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                RelayApplication.instance.runner.run(
-                    workflow = wf,
-                    triggerSource = source,
-                    initialInput = if (input.isNotBlank()) TypedValue.Text(input) else TypedValue.Empty
-                )
+                withTimeoutOrNull(9_000L) {
+                    RelayApplication.instance.runner.run(
+                        workflow = wf,
+                        triggerSource = source,
+                        initialInput = if (input.isNotBlank()) TypedValue.Text(input) else TypedValue.Empty,
+                        isUntrustedExternal = true
+                    )
+                }
             } finally {
                 pending.finish()
             }
@@ -165,18 +170,22 @@ class RelayPluginFireReceiver : BroadcastReceiver() {
         val input = bundle.getString("input").orEmpty()
 
         val repo = RelayApplication.instance.repository
-        val wf = repo.getWorkflow(wfId)
-            ?: repo.workflows.value.firstOrNull { it.name.equals(wfName, ignoreCase = true) }
+        val wf = (repo.getWorkflow(wfId)
+            ?: repo.workflows.value.firstOrNull { it.name.equals(wfName, ignoreCase = true) })
+            ?.takeIf { it.enabled }
             ?: return
 
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val log = RelayApplication.instance.runner.run(
-                    workflow = wf,
-                    triggerSource = "Tasker/MacroDroid Plugin",
-                    initialInput = if (input.isNotBlank()) TypedValue.Text(input) else TypedValue.Empty
-                )
+                val log = withTimeoutOrNull(9_000L) {
+                    RelayApplication.instance.runner.run(
+                        workflow = wf,
+                        triggerSource = "Tasker/MacroDroid Plugin",
+                        initialInput = if (input.isNotBlank()) TypedValue.Text(input) else TypedValue.Empty,
+                        isUntrustedExternal = true
+                    )
+                } ?: return@launch
                 if (isOrderedBroadcast) {
                     val outBundle = Bundle().apply {
                         putString("relay_summary", log.summary)

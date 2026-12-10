@@ -10,11 +10,13 @@ import com.relay.automation.model.TriggerSpec
 import com.relay.automation.model.TypedValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.util.Locale
 
 class RelayAccessibilityService : AccessibilityService() {
-    private val scope = CoroutineScope(Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var lastPackage: String = ""
 
     override fun onServiceConnected() {
@@ -25,6 +27,7 @@ class RelayAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         super.onDestroy()
         if (instance === this) instance = null
+        scope.cancel()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -76,12 +79,17 @@ class RelayAccessibilityService : AccessibilityService() {
     fun readVisibleScreenText(): String {
         val root = rootInActiveWindow ?: return ""
         val sb = StringBuilder()
-        fun walk(node: AccessibilityNodeInfo?) {
-            if (node == null) return
+        var visited = 0
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > MAX_TREE_DEPTH || visited >= MAX_TREE_NODES) return
+            visited++
             node.text?.toString()?.takeIf { it.isNotBlank() }?.let { sb.appendLine(it) }
-            for (i in 0 until node.childCount) walk(node.getChild(i))
+            for (i in 0 until node.childCount) {
+                if (visited >= MAX_TREE_NODES) break
+                walk(node.getChild(i), depth + 1)
+            }
         }
-        walk(root)
+        walk(root, 0)
         return sb.toString().trim()
     }
 
@@ -99,6 +107,9 @@ class RelayAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        private const val MAX_TREE_DEPTH = 24
+        private const val MAX_TREE_NODES = 400
+
         @Volatile
         var instance: RelayAccessibilityService? = null
             private set

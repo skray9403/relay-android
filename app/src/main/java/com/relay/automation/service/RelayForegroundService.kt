@@ -9,21 +9,22 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
-import android.os.IBinder
-import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.relay.automation.RelayApplication
 import com.relay.automation.model.TriggerSpec
 import com.relay.automation.model.TypedValue
+import com.relay.automation.model.Workflow
 import com.relay.automation.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,14 +34,25 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.util.concurrent.ConcurrentHashMap
 
+/**
+ * Demand-driven automation foreground service.
+ * Registers ONLY the system receivers, network callbacks, and loopback webhook server
+ * actually required by currently enabled workflows, and stops itself when zero live
+ * triggers are active.
+ */
 class RelayForegroundService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var lastTriggerMap = mutableMapOf<String, Long>()
+    private val lastTriggerMap = ConcurrentHashMap<String, Long>()
+
+    private var systemReceiverRegistered = false
+    private var registeredSystemActions: Set<String> = emptySet()
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var customIntentReceiver: BroadcastReceiver? = null
     private var registeredCustomActions: Set<String> = emptySet()
     private val webhookServer by lazy { WebhookServer(scope) }
+    private var webhookRunning = false
 
     private val systemReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -71,34 +83,34 @@ class RelayForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        startAsForeground()
-        registerReceivers()
-        registerWifiCallback()
-        observeDynamicIntentTriggers()
-        webhookServer.start()
+        startAsForeground("Starting demand-driven engine")
+        observeActiveWorkflows()
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val current = RelayApplication.instance.repository.workflows.value
+        if (!needsLiveForegroundService(current)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        return START_STICKY
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
         super.onDestroy()
-        runCatching { unregisterReceiver(systemReceiver) }
-        customIntentReceiver?.let { runCatching { unregisterReceiver(it) } }
-        customIntentReceiver = null
-        registeredCustomActions = emptySet()
-        networkCallback?.let { cb ->
-            runCatching {
-                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-                cm.unregisterNetworkCallback(cb)
-            }
+        unregisterSystemReceiver()
+        unregisterCustomIntentReceiver()
+        unregisterWifiCallback()
+        if (webhookRunning) {
+            webhookServer.stop()
+            webhookRunning = false
         }
-        webhookServer.stop()
         scope.cancel()
     }
 
-    private fun startAsForeground() {
+    private fun startAsForeground(statusText: String) {
         val channelId = "relay_engine_service"
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(
@@ -111,53 +123,117 @@ class RelayForegroundService : Service() {
         val notif = NotificationCompat.Builder(this, channelId)
             .setSmallIcon(android.R.drawable.ic_menu_manage)
             .setContentTitle("Relay Automation Engine")
-            .setContentText("Monitoring local triggers")
+            .setContentText(statusText)
             .setOngoing(true)
             .setContentIntent(openPi)
             .build()
-        ServiceCompat.startForeground(this, 1001, notif, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
+        ServiceCompat.startForeground(
+            this,
+            1001,
+            notif,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            } else 0
+        )
     }
 
-    private fun registerReceivers() {
-        val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_POWER_CONNECTED)
-            addAction(Intent.ACTION_POWER_DISCONNECTED)
-            addAction(Intent.ACTION_BATTERY_CHANGED)
-            addAction(Intent.ACTION_SCREEN_ON)
-            addAction(Intent.ACTION_SCREEN_OFF)
-            addAction(Intent.ACTION_USER_PRESENT)
-            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
-            addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
-        }
-        ContextCompat.registerReceiver(this, systemReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-    }
-
-    private fun observeDynamicIntentTriggers() {
+    private fun observeActiveWorkflows() {
         scope.launch {
             RelayApplication.instance.repository.workflows.collectLatest { workflows ->
-                val actions = workflows
-                    .filter { it.enabled }
-                    .flatMap { it.triggers.filterIsInstance<TriggerSpec.IntentReceived>() }
-                    .map { it.actionName.trim() }
-                    .filter { it.isNotBlank() }
-                    .toSet()
-                if (actions != registeredCustomActions) {
-                    updateCustomIntentReceiver(actions)
+                if (!needsLiveForegroundService(workflows)) {
+                    stopSelf()
+                    return@collectLatest
                 }
+                reconcileListeners(workflows)
             }
         }
     }
 
     @Synchronized
-    private fun updateCustomIntentReceiver(actions: Set<String>) {
+    private fun reconcileListeners(workflows: List<Workflow>) {
+        val activeTriggers = workflows.filter { it.enabled }.flatMap { it.triggers }
+
+        // 1. Register ONLY the system broadcast actions required by enabled rules
+        val neededSystemActions = buildSet {
+            if (activeTriggers.any { it is TriggerSpec.ChargingState }) {
+                add(Intent.ACTION_POWER_CONNECTED)
+                add(Intent.ACTION_POWER_DISCONNECTED)
+            }
+            if (activeTriggers.any { it is TriggerSpec.BatteryLevel }) {
+                add(Intent.ACTION_BATTERY_CHANGED)
+            }
+            if (activeTriggers.any { it is TriggerSpec.ScreenEvent }) {
+                add(Intent.ACTION_SCREEN_ON)
+                add(Intent.ACTION_SCREEN_OFF)
+                add(Intent.ACTION_USER_PRESENT)
+            }
+            if (activeTriggers.any { it is TriggerSpec.BluetoothDevice }) {
+                add(BluetoothDevice.ACTION_ACL_CONNECTED)
+                add(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+            }
+        }
+        if (neededSystemActions != registeredSystemActions) {
+            unregisterSystemReceiver()
+            if (neededSystemActions.isNotEmpty()) {
+                val filter = IntentFilter().apply { neededSystemActions.forEach { addAction(it) } }
+                ContextCompat.registerReceiver(this, systemReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+                systemReceiverRegistered = true
+            }
+            registeredSystemActions = neededSystemActions
+        }
+
+        // 2. Wi-Fi NetworkCallback only when an enabled WifiState rule exists
+        val needsWifi = activeTriggers.any { it is TriggerSpec.WifiState }
+        if (needsWifi && networkCallback == null) {
+            registerWifiCallback()
+        } else if (!needsWifi && networkCallback != null) {
+            unregisterWifiCallback()
+        }
+
+        // 3. Loopback WebhookServer only when an enabled Webhook rule exists
+        val needsWebhook = activeTriggers.any { it is TriggerSpec.Webhook }
+        if (needsWebhook && !webhookRunning) {
+            webhookServer.start()
+            webhookRunning = true
+        } else if (!needsWebhook && webhookRunning) {
+            webhookServer.stop()
+            webhookRunning = false
+        }
+
+        // 4. Custom IntentReceived dynamic receiver
+        val customActions = activeTriggers
+            .filterIsInstance<TriggerSpec.IntentReceived>()
+            .map { it.actionName.trim() }
+            .filter { it.isNotBlank() }
+            .toSet()
+        if (customActions != registeredCustomActions) {
+            updateCustomIntentReceiver(customActions)
+        }
+
+        val liveCount = activeTriggers.count { isLiveTrigger(it) }
+        startAsForeground("Monitoring $liveCount active trigger(s)")
+    }
+
+    private fun unregisterSystemReceiver() {
+        if (systemReceiverRegistered) {
+            runCatching { unregisterReceiver(systemReceiver) }
+            systemReceiverRegistered = false
+        }
+        registeredSystemActions = emptySet()
+    }
+
+    private fun unregisterCustomIntentReceiver() {
         customIntentReceiver?.let { runCatching { unregisterReceiver(it) } }
         customIntentReceiver = null
+        registeredCustomActions = emptySet()
+    }
+
+    private fun updateCustomIntentReceiver(actions: Set<String>) {
+        unregisterCustomIntentReceiver()
         registeredCustomActions = actions
         if (actions.isEmpty()) return
 
-        val filter = IntentFilter().apply {
-            actions.forEach { addAction(it) }
-        }
+        val filter = IntentFilter().apply { actions.forEach { addAction(it) } }
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 val action = intent.action ?: return
@@ -181,7 +257,12 @@ class RelayForegroundService : Service() {
                         .any { it.actionName.trim() == action }
                     if (matched) {
                         scope.launch {
-                            app.runner.run(wf, "Intent: $action", TypedValue.Json(extrasJson))
+                            app.runner.run(
+                                wf,
+                                "Intent: $action",
+                                TypedValue.Json(extrasJson),
+                                isUntrustedExternal = true
+                            )
                         }
                     }
                 }
@@ -203,7 +284,17 @@ class RelayForegroundService : Service() {
             override fun onLost(network: Network) = dispatchWifi(false)
         }
         networkCallback = cb
-        cm.registerNetworkCallback(req, cb)
+        runCatching { cm.registerNetworkCallback(req, cb) }
+    }
+
+    private fun unregisterWifiCallback() {
+        networkCallback?.let { cb ->
+            runCatching {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                cm.unregisterNetworkCallback(cb)
+            }
+        }
+        networkCallback = null
     }
 
     private fun debounce(key: String, windowMs: Long = 3500L): Boolean {
@@ -288,10 +379,32 @@ class RelayForegroundService : Service() {
     }
 
     companion object {
-        fun startIfEnabled(context: Context) {
-            runCatching {
-                context.startForegroundService(Intent(context, RelayForegroundService::class.java))
+        fun isLiveTrigger(trigger: TriggerSpec): Boolean = when (trigger) {
+            is TriggerSpec.WifiState,
+            is TriggerSpec.BluetoothDevice,
+            is TriggerSpec.ChargingState,
+            is TriggerSpec.BatteryLevel,
+            is TriggerSpec.ScreenEvent,
+            is TriggerSpec.IntentReceived,
+            is TriggerSpec.Webhook -> true
+            else -> false
+        }
+
+        fun needsLiveForegroundService(workflows: List<Workflow>): Boolean =
+            workflows.any { wf -> wf.enabled && wf.triggers.any { isLiveTrigger(it) } }
+
+        fun syncServiceState(context: Context, workflows: List<Workflow>) {
+            val intent = Intent(context, RelayForegroundService::class.java)
+            if (needsLiveForegroundService(workflows)) {
+                runCatching { context.startForegroundService(intent) }
+            } else {
+                runCatching { context.stopService(intent) }
             }
+        }
+
+        fun startIfEnabled(context: Context) {
+            val workflows = runCatching { RelayApplication.instance.repository.workflows.value }.getOrDefault(emptyList())
+            syncServiceState(context, workflows)
         }
     }
 }

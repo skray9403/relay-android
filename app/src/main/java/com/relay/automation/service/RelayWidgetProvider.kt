@@ -6,10 +6,12 @@ import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.content.Intent
 import android.widget.RemoteViews
+import com.relay.automation.R
 import com.relay.automation.RelayApplication
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class RelayWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
@@ -29,15 +31,20 @@ class RelayWidgetProvider : AppWidgetProvider() {
         super.onReceive(context, intent)
         if (intent.action == ACTION_RUN_WIDGET) {
             val widgetId = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
-            val explicitId = intent.getStringExtra(EXTRA_WORKFLOW_ID)
-            val storedId = if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) getWidgetWorkflowId(context, widgetId) else null
+            if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID) return
+            val storedId = getWidgetWorkflowId(context, widgetId)
             val app = RelayApplication.instance
-            val wf = (explicitId ?: storedId)?.let { app.repository.getWorkflow(it) }
+            val wf = storedId?.let { app.repository.getWorkflow(it) }?.takeIf { it.enabled }
                 ?: app.repository.workflows.value.firstOrNull { it.enabled }
-                ?: app.repository.workflows.value.firstOrNull()
-            if (wf != null) {
-                CoroutineScope(Dispatchers.IO).launch {
-                    app.runner.run(wf, "Home Widget")
+                ?: return
+            val pending = goAsync()
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    withTimeoutOrNull(9_000L) {
+                        app.runner.run(wf, "Home Widget")
+                    }
+                } finally {
+                    pending.finish()
                 }
             }
         }
@@ -76,7 +83,6 @@ class RelayWidgetProvider : AppWidgetProvider() {
             val intent = Intent(context, RelayWidgetProvider::class.java).apply {
                 action = ACTION_RUN_WIDGET
                 putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
-                putExtra(EXTRA_WORKFLOW_ID, wf?.id)
             }
             val pi = PendingIntent.getBroadcast(
                 context,
@@ -84,9 +90,13 @@ class RelayWidgetProvider : AppWidgetProvider() {
                 intent,
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
-            val views = RemoteViews(context.packageName, android.R.layout.simple_list_item_1).apply {
-                setTextViewText(android.R.id.text1, "▶ ${wf?.name ?: "Relay Run"}")
-                setOnClickPendingIntent(android.R.id.text1, pi)
+            val views = RemoteViews(context.packageName, R.layout.relay_widget).apply {
+                setTextViewText(R.id.widget_title, wf?.name ?: "Relay Shortcut")
+                setTextViewText(
+                    R.id.widget_subtitle,
+                    if (wf != null) "${wf.actions.size} action(s) · Tap to run" else "Tap to configure"
+                )
+                setOnClickPendingIntent(R.id.widget_root, pi)
             }
             appWidgetManager.updateAppWidget(widgetId, views)
         }

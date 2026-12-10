@@ -14,7 +14,9 @@ class ExecutionContext(
     val initialInput: TypedValue = TypedValue.Empty,
     val globalVars: MutableMap<String, String> = mutableMapOf(),
     val localVars: MutableMap<String, String> = mutableMapOf(),
-    val blockOutputs: MutableMap<String, TypedValue> = mutableMapOf()
+    val blockOutputs: MutableMap<String, TypedValue> = mutableMapOf(),
+    val isUntrustedExternal: Boolean = false,
+    val allowExternalPrivileged: Boolean = false
 ) {
     var lastOutput: TypedValue = initialInput
 }

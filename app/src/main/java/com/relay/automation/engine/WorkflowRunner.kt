@@ -47,24 +47,50 @@ class WorkflowRunner(
         return raw.split(delim).filter { it.isNotEmpty() }
     }
 
+    private fun isPrivilegedBlock(block: ActionBlock): Boolean = when (block) {
+        is ActionBlock.ShizukuShell,
+        is ActionBlock.ShizukuToggleRadio,
+        is ActionBlock.RootShell,
+        is ActionBlock.TermuxCommand,
+        is ActionBlock.UiTap,
+        is ActionBlock.UiSwipe,
+        is ActionBlock.SendIntent -> true
+        is ActionBlock.FileOperation -> block.operation.equals("DELETE", ignoreCase = true)
+        else -> false
+    }
+
+    fun hasInteractiveBlock(blocks: List<ActionBlock>): Boolean = blocks.any { b ->
+        when (b) {
+            is ActionBlock.AskInput, is ActionBlock.ChooseMenu, is ActionBlock.QuickLook -> true
+            is ActionBlock.IfBranch -> hasInteractiveBlock(b.thenBlocks) || hasInteractiveBlock(b.elseBlocks)
+            is ActionBlock.RepeatCount -> hasInteractiveBlock(b.body)
+            is ActionBlock.RepeatEach -> hasInteractiveBlock(b.body)
+            else -> false
+        }
+    }
+
     suspend fun run(
         workflow: Workflow,
         triggerSource: String,
         initialInput: TypedValue = TypedValue.Empty,
-        isExitRun: Boolean = false
-    ): ExecutionLog = runInternal(workflow, triggerSource, initialInput, isExitRun, depth = 0).first
+        isExitRun: Boolean = false,
+        isUntrustedExternal: Boolean = false
+    ): ExecutionLog = runInternal(workflow, triggerSource, initialInput, isExitRun, isUntrustedExternal, depth = 0).first
 
     private suspend fun runInternal(
         workflow: Workflow,
         triggerSource: String,
         initialInput: TypedValue,
         isExitRun: Boolean,
+        isUntrustedExternal: Boolean,
         depth: Int
     ): Pair<ExecutionLog, TypedValue> = withContext(Dispatchers.IO) {
         val execCtx = ExecutionContext(
             appContext = context.applicationContext,
             initialInput = initialInput,
-            globalVars = repository.getGlobalVariablesMap().toMutableMap()
+            globalVars = repository.getGlobalVariablesMap().toMutableMap(),
+            isUntrustedExternal = isUntrustedExternal,
+            allowExternalPrivileged = workflow.allowExternalTrigger
         )
 
         if (!isExitRun && !ConstraintEvaluator.evaluateAll(workflow.constraints, workflow.constraintMode, execCtx)) {
@@ -140,13 +166,16 @@ class WorkflowRunner(
                                 ?: repository.workflows.value.firstOrNull { it.name.equals(block.workflowName, ignoreCase = true) }
                                 ?: throw IllegalStateException("Sub-workflow not found: ${block.workflowName.ifBlank { block.workflowId }}")
                             val subInput = TypedValue.Text(ExpressionResolver.resolve(block.inputExpr, execCtx))
-                            val (subLog, subOut) = runInternal(target, "Sub-workflow (${workflow.name})", subInput, isExitRun = false, depth = depth + 1)
+                            val (subLog, subOut) = runInternal(target, "Sub-workflow (${workflow.name})", subInput, isExitRun = false, isUntrustedExternal = isUntrustedExternal, depth = depth + 1)
                             if (!subLog.success) throw IllegalStateException("Sub-workflow '${target.name}' failed: ${subLog.summary}")
                             execCtx.blockOutputs[block.id] = subOut
                             if (subOut !is TypedValue.Empty) execCtx.lastOutput = subOut
                             traces.add(BlockTrace(block.id, block.label, true, subOut.asString().take(120), System.currentTimeMillis() - start))
                         }
                         else -> {
+                            if (execCtx.isUntrustedExternal && !execCtx.allowExternalPrivileged && isPrivilegedBlock(block)) {
+                                throw SecurityException("Blocked privileged action '${block.label}' from untrusted external trigger ($triggerSource)")
+                            }
                             val out = executor.execute(block, execCtx)
                             execCtx.blockOutputs[block.id] = out
                             if (out !is TypedValue.Empty) {
@@ -283,7 +312,7 @@ class WorkflowRunner(
                                 ?: repository.workflows.value.firstOrNull { it.name.equals(block.workflowName, ignoreCase = true) }
                                 ?: throw IllegalStateException("Sub-workflow not found: ${block.workflowName.ifBlank { block.workflowId }}")
                             val subInput = TypedValue.Text(ExpressionResolver.resolve(block.inputExpr, execCtx))
-                            val (subLog, subOut) = runInternal(target, "Debug Sub-workflow (${workflow.name})", subInput, isExitRun = false, depth = 1)
+                            val (subLog, subOut) = runInternal(target, "Debug Sub-workflow (${workflow.name})", subInput, isExitRun = false, isUntrustedExternal = false, depth = 1)
                             if (!subLog.success) throw IllegalStateException("Sub-workflow '${target.name}' failed: ${subLog.summary}")
                             execCtx.blockOutputs[block.id] = subOut
                             if (subOut !is TypedValue.Empty) execCtx.lastOutput = subOut

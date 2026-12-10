@@ -26,11 +26,6 @@
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
 
-# Mozilla Rhino JS engine
--keep class org.mozilla.javascript.** { *; }
--dontwarn org.mozilla.javascript.**
--dontwarn org.mozilla.classfile.**
-
 # Shizuku Binder IPC
 -keep class rikka.shizuku.** { *; }
 -keep class moe.shizuku.server.** { *; }

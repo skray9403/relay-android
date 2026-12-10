@@ -39,13 +39,19 @@ class MainActivity : ComponentActivity() {
             // Clear data so configuration changes / rotation do not re-trigger the workflow
             intent.data = null
             val app = RelayApplication.instance
-            val wf = app.repository.getWorkflow(target)
-                ?: app.repository.workflows.value.firstOrNull { wf ->
-                    wf.enabled && wf.triggers.any { it is TriggerSpec.DeepLink && it.slug.equals(target, ignoreCase = true) }
-                }
-                ?: return
+            val wf = app.repository.workflows.value.firstOrNull { wf ->
+                wf.enabled && (
+                    wf.triggers.any { it is TriggerSpec.DeepLink && it.slug.equals(target, ignoreCase = true) } ||
+                        (wf.id == target && (wf.allowExternalTrigger || wf.triggers.any { it is TriggerSpec.DeepLink || it is TriggerSpec.Manual }))
+                    )
+            } ?: return
             CoroutineScope(Dispatchers.IO).launch {
-                app.runner.run(wf, "Deep Link", if (input.isBlank()) TypedValue.Empty else TypedValue.Text(input))
+                app.runner.run(
+                    workflow = wf,
+                    triggerSource = "Deep Link",
+                    initialInput = if (input.isBlank()) TypedValue.Empty else TypedValue.Text(input),
+                    isUntrustedExternal = !wf.allowExternalTrigger
+                )
             }
         }
     }

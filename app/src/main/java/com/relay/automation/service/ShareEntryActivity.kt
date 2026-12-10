@@ -29,7 +29,7 @@ class ShareEntryActivity : Activity() {
             Toast.makeText(this, "No matching Share Sheet workflows in Relay", Toast.LENGTH_SHORT).show()
         } else {
             CoroutineScope(Dispatchers.IO).launch {
-                targets.forEach { wf -> app.runner.run(wf, "Share Sheet", input) }
+                targets.forEach { wf -> app.runner.run(wf, "Share Sheet", input, isUntrustedExternal = !wf.allowExternalTrigger) }
             }
             Toast.makeText(this, "Running ${targets.first().name}…", Toast.LENGTH_SHORT).show()
         }
