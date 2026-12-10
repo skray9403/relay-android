@@ -36,11 +36,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import com.relay.automation.backend.CloudSyncManager
-import com.relay.automation.backend.PermissionChecks
-import com.relay.automation.backend.PinnedShortcutHelper
-import com.relay.automation.backend.StarterGallery
-import com.relay.automation.backend.TileBindings
+import android.app.NotificationManager
+import androidx.compose.ui.unit.Dp
+import com.relay.automation.backend.*
+import com.relay.automation.data.CloudSyncManager
+import com.relay.automation.data.StarterGallery
 import com.relay.automation.model.*
 import com.relay.automation.ui.components.RelaySegmentedRow
 import com.relay.automation.ui.components.SegmentPosition
@@ -86,9 +86,11 @@ fun RelaysScreen(
     workflows: List<Workflow>,
     selectedWorkflowId: String?,
     onToggle: (String, Boolean) -> Unit,
-    onRun: suspend (Workflow) -> ExecutionLog,
     onEdit: (Workflow) -> Unit,
-    onNavigateToConsole: () -> Unit,
+    onRun: suspend (Workflow) -> ExecutionLog,
+    onOpenGallery: () -> Unit,
+    onOpenConsole: () -> Unit,
+    bottomContentPadding: Dp = 96.dp,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -276,18 +278,18 @@ private fun PixelRuleRow(
         if (isShortcut) {
             "Shortcut · $count"
         } else {
-            val trigger = workflow.triggers.firstOrNull()?.label ?: "Manual"
+            val trigger = workflow.triggers.firstOrNull()?.summary ?: "Manual"
             "$trigger · $count"
         }
     }
     val icon = remember(workflow.triggers, isShortcut) {
         when {
             isShortcut -> Icons.Rounded.PlayCircleOutline
-            workflow.triggers.any { it is TriggerSpec.WifiConnected } -> Icons.Rounded.Wifi
+            workflow.triggers.any { it is TriggerSpec.WifiState } -> Icons.Rounded.Wifi
             workflow.triggers.any { it is TriggerSpec.ChargingState || it is TriggerSpec.BatteryLevel } -> Icons.Rounded.BatteryChargingFull
             workflow.triggers.any { it is TriggerSpec.TimeSchedule } -> Icons.Rounded.Schedule
             workflow.triggers.any { it is TriggerSpec.BluetoothDevice } -> Icons.Rounded.Bluetooth
-            workflow.triggers.any { it is TriggerSpec.GeofenceArea } -> Icons.Rounded.LocationOn
+            workflow.triggers.any { it is TriggerSpec.Geofence } -> Icons.Rounded.LocationOn
             else -> Icons.Rounded.Bolt
         }
     }
@@ -351,10 +353,12 @@ private fun PixelRuleRow(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GalleryScreen(
-    existingIds: Set<String>,
+    installedWorkflows: List<Workflow>,
     onInstallTemplate: (Workflow) -> Unit,
+    bottomContentPadding: Dp = 96.dp,
     modifier: Modifier = Modifier
 ) {
+    val existingIds = remember(installedWorkflows) { installedWorkflows.map { it.id }.toSet() }
     val catalog = remember { buildGalleryCatalog() }
     var selectedCategory by rememberSaveable { mutableStateOf(GalleryCategory.ALL) }
     var previewItem by remember { mutableStateOf<GalleryItem?>(null) }
@@ -476,13 +480,15 @@ fun GalleryScreen(
 @Composable
 fun ConsoleScreen(
     workflows: List<Workflow>,
-    variables: List<GlobalVariable>,
+    variables: List<VariableEntry>,
     logs: List<ExecutionLog>,
+    onBindQuickTile: (Int, String) -> Unit,
     onSetVariable: (String, String, Boolean) -> Unit,
     onDeleteVariable: (String) -> Unit,
     onClearLogs: () -> Unit,
     onExportJson: () -> String,
-    onImportJson: (String) -> Int,
+    onImportJson: (String) -> Unit,
+    bottomContentPadding: Dp = 96.dp,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -510,21 +516,25 @@ fun ConsoleScreen(
         Build.VERSION.SDK_INT < 33 ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
     }
-    val dndOk = remember(permRefreshTick) { PermissionChecks.hasDndAccess(context) }
-    val writeSettingsOk = remember(permRefreshTick) { PermissionChecks.hasWriteSettings(context) }
-    val a11yOk = remember(permRefreshTick) { PermissionChecks.hasAccessibility(context) }
-    val notifListenerOk = remember(permRefreshTick) { PermissionChecks.hasNotificationListener(context) }
-    val overlayOk = remember(permRefreshTick) { PermissionChecks.hasOverlay(context) }
-    val shizukuOk = remember(permRefreshTick) { PermissionChecks.hasShizuku() }
-    val termuxOk = remember(permRefreshTick) { PermissionChecks.hasTermuxRunCommand(context) }
+    val dndOk = remember(permRefreshTick) {
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.isNotificationPolicyAccessGranted == true
+    }
+    val writeSettingsOk = remember(permRefreshTick) { Settings.System.canWrite(context) }
+    val a11yOk = remember(permRefreshTick) { RelayAccessibilityService.instance != null }
+    val notifListenerOk = remember(permRefreshTick) { RelayNotificationListener.instance != null }
+    val overlayOk = remember(permRefreshTick) { Settings.canDrawOverlays(context) }
+    val shizukuOk = remember(permRefreshTick) { ShizukuBackend.hasPermission() }
+    val termuxOk = remember(permRefreshTick) {
+        ContextCompat.checkSelfPermission(context, "com.termux.permission.RUN_COMMAND") == PackageManager.PERMISSION_GRANTED
+    }
 
     val activePermCount = listOf(
         calendarOk, contactsOk, locationOk, notifPostOk, dndOk, writeSettingsOk,
         a11yOk, notifListenerOk, overlayOk, shizukuOk, termuxOk
     ).count { it }
 
-    val boundTileCount = remember(tileTick) {
-        (1..3).count { TileBindings.getBoundWorkflowId(context, it) != null }
+    val boundTileCount = remember(workflows, tileTick) {
+        (1..3).count { slot -> workflows.any { wf -> wf.triggers.any { it is TriggerSpec.QuickTile && it.tileSlot == slot } } }
     }
 
     var syncCfg by remember { mutableStateOf(CloudSyncManager.loadConfig(context)) }
@@ -640,10 +650,8 @@ fun ConsoleScreen(
         SettingsSheet.QS_TILES -> {
             ModalBottomSheet(onDismissRequest = { activeSheet = null }) {
                 QsTilesSheet(
-                    context = context,
                     workflows = workflows,
-                    tileTick = tileTick,
-                    onUpdated = { tileTick++ }
+                    onBindQuickTile = { slot, wfId -> onBindQuickTile(slot, wfId); tileTick++ }
                 )
             }
         }
@@ -782,7 +790,7 @@ private fun PermissionsSheet(
         Triple("Display over apps", overlayOk) {
             context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         },
-        Triple("Shizuku", shizukuOk) { PermissionChecks.requestShizukuPermission() },
+        Triple("Shizuku", shizukuOk) { ShizukuBackend.requestPermission() },
         Triple("Termux bridge", termuxOk) { onRequestPerms(arrayOf("com.termux.permission.RUN_COMMAND")) }
     )
 
@@ -835,10 +843,8 @@ private fun PermissionsSheet(
 
 @Composable
 private fun QsTilesSheet(
-    context: Context,
     workflows: List<Workflow>,
-    tileTick: Int,
-    onUpdated: () -> Unit
+    onBindQuickTile: (Int, String) -> Unit
 ) {
     var pickingSlot by remember { mutableStateOf<Int?>(null) }
 
@@ -852,11 +858,12 @@ private fun QsTilesSheet(
     ) {
         Text("Quick Settings tiles", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(bottom = 12.dp))
         listOf(1, 2, 3).forEachIndexed { idx, slot ->
-            val boundId = remember(tileTick, slot) { TileBindings.getBoundWorkflowId(context, slot) }
-            val boundName = workflows.firstOrNull { it.id == boundId }?.name ?: "Not assigned"
+            val bound = workflows.firstOrNull { wf ->
+                wf.triggers.any { it is TriggerSpec.QuickTile && it.tileSlot == slot }
+            }
             RelaySegmentedRow(
                 title = "Tile #$slot",
-                subtitle = boundName,
+                subtitle = bound?.name ?: "Not assigned",
                 position = segmentPosition(idx, 3),
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 trailing = { Text("Change", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary) },
@@ -871,21 +878,10 @@ private fun QsTilesSheet(
             title = { Text("Assign Tile #$slot") },
             text = {
                 LazyColumn(modifier = Modifier.heightIn(max = 280.dp)) {
-                    item {
-                        TextButton(
-                            onClick = {
-                                TileBindings.setBoundWorkflowId(context, slot, null)
-                                onUpdated()
-                                pickingSlot = null
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text("Clear assignment") }
-                    }
                     items(workflows, key = { it.id }) { wf ->
                         TextButton(
                             onClick = {
-                                TileBindings.setBoundWorkflowId(context, slot, wf.id)
-                                onUpdated()
+                                onBindQuickTile(slot, wf.id)
                                 pickingSlot = null
                             },
                             modifier = Modifier.fillMaxWidth()
@@ -901,13 +897,13 @@ private fun QsTilesSheet(
 @Composable
 private fun VariablesAndSyncSheet(
     context: Context,
-    variables: List<GlobalVariable>,
+    variables: List<VariableEntry>,
     syncCfg: CloudSyncManager.SyncConfig,
     onSyncCfgChange: (CloudSyncManager.SyncConfig) -> Unit,
     onSetVariable: (String, String, Boolean) -> Unit,
     onDeleteVariable: (String) -> Unit,
     onExportJson: () -> String,
-    onImportJson: (String) -> Int
+    onImportJson: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     var newKey by remember { mutableStateOf("") }
@@ -931,8 +927,8 @@ private fun VariablesAndSyncSheet(
         if (uri != null) {
             runCatching {
                 val txt = context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText().orEmpty()
-                val n = onImportJson(txt)
-                Toast.makeText(context, "Imported $n rules", Toast.LENGTH_SHORT).show()
+                onImportJson(txt)
+                Toast.makeText(context, "Rules imported", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -1099,7 +1095,7 @@ private fun buildGalleryCatalog(): List<GalleryItem> {
                 description = "Switches ringer to normal when connected to your home Wi-Fi.",
                 kind = WorkflowKind.RULE,
                 enabled = true,
-                triggers = listOf(TriggerSpec.WifiConnected(ssidPattern = "HomeWiFi")),
+                triggers = listOf(TriggerSpec.WifiState(onConnect = true, ssidFilter = "HomeWiFi")),
                 actions = listOf(
                     ActionBlock.SetRingerMode(mode = "NORMAL"),
                     ActionBlock.SetVolume(stream = "MEDIA", percent = 60)

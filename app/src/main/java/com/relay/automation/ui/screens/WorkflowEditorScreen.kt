@@ -253,7 +253,7 @@ fun WorkflowEditorScreen(
 
             itemsIndexed(wf.triggers, key = { idx, t -> "tr_${idx}_${t.hashCode()}" }) { idx, trigger ->
                 RelaySegmentedRow(
-                    title = trigger.label,
+                    title = trigger.summary,
                     position = segmentPosition(idx, wf.triggers.size + 1),
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     leading = { Icon(Icons.Rounded.Bolt, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
@@ -349,7 +349,7 @@ fun WorkflowEditorScreen(
                 }
                 itemsIndexed(wf.constraints, key = { idx, c -> "c_${idx}_${c.hashCode()}" }) { idx, c ->
                     RelaySegmentedRow(
-                        title = c.label,
+                        title = c.summary,
                         position = segmentPosition(idx, wf.constraints.size),
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         leading = { Icon(Icons.Rounded.FilterAlt, contentDescription = null, tint = MaterialTheme.colorScheme.secondary) },
@@ -418,45 +418,81 @@ fun WorkflowEditorScreen(
 
     // Pickers
     if (showTriggerPicker) {
+        val options: List<Pair<String, TriggerSpec>> = listOf(
+            "Manual / Widget" to TriggerSpec.Manual(),
+            "Share Sheet (Text/URL/File)" to TriggerSpec.ShareSheet(),
+            "Quick Settings Tile (#1–#3)" to TriggerSpec.QuickTile(),
+            "HTTP Webhook (:8765/run/...)" to TriggerSpec.Webhook(),
+            "NFC Tag Scan" to TriggerSpec.NfcTag(),
+            "Daily Time Schedule (AlarmManager)" to TriggerSpec.TimeSchedule(hour = 22, minute = 0),
+            "Geofence Location (Enter/Exit)" to TriggerSpec.Geofence(label = "Home"),
+            "Wi-Fi Connected (Any/SSID)" to TriggerSpec.WifiState(onConnect = true),
+            "Bluetooth Device Connected" to TriggerSpec.BluetoothDevice(onConnect = true),
+            "Charger Connected" to TriggerSpec.ChargingState(pluggedIn = true),
+            "Battery <= 20%" to TriggerSpec.BatteryLevel(thresholdPercent = 20, below = true),
+            "Screen Event (On / Off / Unlock)" to TriggerSpec.ScreenEvent(event = "SCREEN_ON"),
+            "Boot Completed" to TriggerSpec.BootCompleted(),
+            "App Opened" to TriggerSpec.AppLaunched(packageName = ""),
+            "Notification Received" to TriggerSpec.NotificationReceived(),
+            "Broadcast Intent Received" to TriggerSpec.IntentReceived()
+        )
         SearchablePickerSheet(
             title = "Add trigger",
-            items = TRIGGER_CATALOG.map { it.first },
+            items = options.map { it.first },
             onSelect = { idx ->
-                wf = wf.copy(triggers = wf.triggers + TRIGGER_CATALOG[idx].second)
+                val newIdx = wf.triggers.size
+                wf = wf.copy(triggers = wf.triggers + options[idx].second)
                 showTriggerPicker = false
+                editingTriggerIndex = newIdx
             },
             onDismiss = { showTriggerPicker = false }
         )
     }
     if (showConstraintPicker) {
+        val options: List<Pair<String, ConstraintSpec>> = listOf(
+            "Night Window (22:00–07:00)" to ConstraintSpec.TimeWindow(startHour = 22, endHour = 7),
+            "Battery 0%–30%" to ConstraintSpec.BatteryRange(minPercent = 0, maxPercent = 30),
+            "Device is Charging" to ConstraintSpec.ChargingRequired(mustBeCharging = true),
+            "Wi-Fi Connected" to ConstraintSpec.WifiConnected(mustBeConnected = true),
+            "Screen is Off" to ConstraintSpec.ScreenState(screenOn = false),
+            "Variable Check (%mode == work)" to ConstraintSpec.VariableCheck()
+        )
         SearchablePickerSheet(
             title = "Add condition",
-            items = CONSTRAINT_CATALOG.map { it.first },
+            items = options.map { it.first },
             onSelect = { idx ->
-                wf = wf.copy(constraints = wf.constraints + CONSTRAINT_CATALOG[idx].second)
+                val newIdx = wf.constraints.size
+                wf = wf.copy(constraints = wf.constraints + options[idx].second)
                 showConstraintPicker = false
+                editingConstraintIndex = newIdx
             },
             onDismiss = { showConstraintPicker = false }
         )
     }
     if (showActionPicker) {
+        val options = remember { actionCatalog() }
         SearchablePickerSheet(
             title = "Add action",
-            items = ACTION_CATALOG.map { it.first },
+            items = options.map { it.first },
             onSelect = { idx ->
-                wf = wf.copy(actions = wf.actions + ACTION_CATALOG[idx].second)
+                val newIdx = wf.actions.size
+                wf = wf.copy(actions = wf.actions + options[idx].second)
                 showActionPicker = false
+                editingActionIndex = newIdx
             },
             onDismiss = { showActionPicker = false }
         )
     }
     if (showExitActionPicker) {
+        val options = remember { actionCatalog() }
         SearchablePickerSheet(
             title = "Add exit action",
-            items = ACTION_CATALOG.map { it.first },
+            items = options.map { it.first },
             onSelect = { idx ->
-                wf = wf.copy(exitActions = wf.exitActions + ACTION_CATALOG[idx].second)
+                val newIdx = wf.exitActions.size
+                wf = wf.copy(exitActions = wf.exitActions + options[idx].second)
                 showExitActionPicker = false
+                editingExitActionIndex = newIdx
             },
             onDismiss = { showExitActionPicker = false }
         )
@@ -465,8 +501,8 @@ fun WorkflowEditorScreen(
     // Inline Config Dialogs (reusing BlockEditors.kt)
     editingTriggerIndex?.let { idx ->
         wf.triggers.getOrNull(idx)?.let { current ->
-            TriggerConfigDialog(
-                trigger = current,
+            TriggerEditorDialog(
+                initial = current,
                 onSave = { updated ->
                     wf = wf.copy(triggers = wf.triggers.toMutableList().apply { set(idx, updated) })
                     editingTriggerIndex = null
@@ -477,8 +513,8 @@ fun WorkflowEditorScreen(
     }
     editingConstraintIndex?.let { idx ->
         wf.constraints.getOrNull(idx)?.let { current ->
-            ConstraintConfigDialog(
-                constraint = current,
+            ConstraintEditorDialog(
+                initial = current,
                 onSave = { updated ->
                     wf = wf.copy(constraints = wf.constraints.toMutableList().apply { set(idx, updated) })
                     editingConstraintIndex = null
@@ -489,8 +525,9 @@ fun WorkflowEditorScreen(
     }
     editingActionIndex?.let { idx ->
         wf.actions.getOrNull(idx)?.let { current ->
-            ActionConfigDialog(
-                block = current,
+            ActionEditorDialog(
+                initial = current,
+                upstreamBlocks = wf.actions.take(idx),
                 onSave = { updated ->
                     wf = wf.copy(actions = wf.actions.toMutableList().apply { set(idx, updated) })
                     editingActionIndex = null
@@ -501,8 +538,9 @@ fun WorkflowEditorScreen(
     }
     editingExitActionIndex?.let { idx ->
         wf.exitActions.getOrNull(idx)?.let { current ->
-            ActionConfigDialog(
-                block = current,
+            ActionEditorDialog(
+                initial = current,
+                upstreamBlocks = wf.exitActions.take(idx),
                 onSave = { updated ->
                     wf = wf.copy(exitActions = wf.exitActions.toMutableList().apply { set(idx, updated) })
                     editingExitActionIndex = null
