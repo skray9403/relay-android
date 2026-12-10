@@ -1,0 +1,13 @@
+# Relay v2.2.3 Startup & Primary-Screen Baseline Profile
+HSPLcom/relay/automation/RelayApplication;->**(**)**
+HSPLcom/relay/automation/ui/MainActivity;->**(**)**
+HSPLcom/relay/automation/ui/RelayAppKt;->**(**)**
+HSPLcom/relay/automation/ui/theme/ThemeKt;->**(**)**
+HSPLcom/relay/automation/ui/components/RelayComponentsKt;->**(**)**
+HSPLcom/relay/automation/ui/screens/HomeScreensKt;->**(**)**
+HSPLcom/relay/automation/data/RelayRepository;->**(**)**
+HSPLcom/relay/automation/data/RelayDatabase;->**(**)**
+HSPLcom/relay/automation/data/SecretVault;->**(**)**
+HSPLcom/relay/automation/engine/WorkflowRunner;->**(**)**
+HSPLcom/relay/automation/engine/ExpressionResolver;->**(**)**
+HSPLcom/relay/automation/engine/KotlinExpressionEngine;->**(**)**

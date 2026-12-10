@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.ReportDrawnAfter
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -56,6 +57,7 @@ enum class RelayTab(val label: String) {
 @Composable
 fun RelayApp() {
     val app = remember { RelayApplication.instance }
+    ReportDrawnAfter { app.initialLoadJob.join() }
     val context = LocalContext.current
     val workflows by app.repository.workflows.collectAsStateWithLifecycle()
     val variables by app.repository.variables.collectAsStateWithLifecycle()

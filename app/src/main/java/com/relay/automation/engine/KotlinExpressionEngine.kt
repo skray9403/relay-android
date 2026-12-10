@@ -25,6 +25,7 @@ object KotlinExpressionEngine {
     private const val MAX_INPUT_CHARS = 512_000
     private const val MAX_PIPE_STEPS = 32
     private val templateBlockRegex = Regex("""\{\{(.*?)\}\}""", RegexOption.DOT_MATCHES_ALL)
+    private val whitespaceRegex = Regex("\\s+")
 
     fun evaluate(expression: String, ctx: ExecutionContext): String {
         val expr = expression.trim()
@@ -70,7 +71,7 @@ object KotlinExpressionEngine {
             "len", "length" -> current.length.toString()
             "reverse" -> current.reversed()
             "lines" -> current.lines().count { it.isNotEmpty() }.toString()
-            "words" -> current.trim().split(Regex("\\s+")).count { it.isNotEmpty() }.toString()
+            "words" -> current.trim().split(whitespaceRegex).count { it.isNotEmpty() }.toString()
             "urlencode" -> URLEncoder.encode(current, "UTF-8")
             "b64encode" -> Base64.getEncoder().encodeToString(current.toByteArray(Charsets.UTF_8))
             "b64decode" -> runCatching {

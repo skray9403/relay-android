@@ -69,11 +69,23 @@ object CloudSyncManager {
             .apply()
     }
 
+    internal fun assertSafeWebDavUrl(rawUrl: String) {
+        val trimmed = rawUrl.trim()
+        if (!trimmed.startsWith("https://", ignoreCase = true)) {
+            throw SecurityException("WebDAV cloud sync requires https:// to protect credentials in transit")
+        }
+        RelayHttpClient.assertNotSelfWebhook(trimmed)
+    }
+
     private fun deriveKey(passphrase: String, salt: ByteArray, iterations: Int): SecretKeySpec {
         val spec = PBEKeySpec(passphrase.toCharArray(), salt, iterations.coerceIn(LEGACY_ITERATIONS, 1_000_000), 256)
-        val skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-        val keyBytes = skf.generateSecret(spec).encoded
-        return SecretKeySpec(keyBytes, "AES")
+        return try {
+            val skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            val keyBytes = skf.generateSecret(spec).encoded
+            SecretKeySpec(keyBytes, "AES")
+        } finally {
+            spec.clearPassword()
+        }
     }
 
     fun encryptToEnvelope(plainJson: String, passphrase: String): String {
@@ -153,6 +165,7 @@ object CloudSyncManager {
                 }
                 "Encrypted backup pushed to GitHub (${cfg.target}/${cfg.filePath})"
             } else {
+                assertSafeWebDavUrl(cfg.target)
                 val reqBuilder = Request.Builder()
                     .url(cfg.target)
                     .put(encrypted.toRequestBody("application/json; charset=utf-8".toMediaType()))

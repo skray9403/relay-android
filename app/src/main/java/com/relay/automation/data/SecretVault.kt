@@ -24,26 +24,50 @@ object SecretVault {
     private const val SECURITY_PREFS = "relay_security_vault"
     private const val KEY_WEBHOOK_TOKEN = "webhook_bearer_token"
 
-    private fun getOrCreateKey(): SecretKey? = runCatching {
-        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return@runCatching it }
-        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
-        val spec = KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .build()
-        gen.init(spec)
-        gen.generateKey()
-    }.getOrNull()
+    @Volatile
+    private var cachedKey: SecretKey? = null
+
+    private fun isAndroidRuntime(): Boolean =
+        System.getProperty("java.vm.name")?.equals("Dalvik", ignoreCase = true) == true
+
+    private fun getOrCreateKey(): SecretKey? {
+        cachedKey?.let { return it }
+        return synchronized(this) {
+            cachedKey?.let { return@synchronized it }
+            runCatching {
+                val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+                val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
+                if (existing != null) {
+                    cachedKey = existing
+                    return@runCatching existing
+                }
+                val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+                val spec = KeyGenParameterSpec.Builder(
+                    KEY_ALIAS,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+                )
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .build()
+                gen.init(spec)
+                val fresh = gen.generateKey()
+                cachedKey = fresh
+                fresh
+            }.getOrNull()
+        }
+    }
 
     fun encrypt(plaintext: String): String {
         if (plaintext.isEmpty()) return ""
         if (plaintext.startsWith(PREFIX)) return plaintext
-        val key = getOrCreateKey() ?: return plaintext
+        val key = getOrCreateKey()
+        if (key == null) {
+            if (isAndroidRuntime()) {
+                throw SecurityException("Android Keystore unavailable; refusing to store secret in plaintext")
+            }
+            return plaintext
+        }
         return runCatching {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, key)
@@ -52,7 +76,12 @@ object SecretVault {
             val ivB64 = Base64.getEncoder().encodeToString(iv)
             val ctB64 = Base64.getEncoder().encodeToString(ct)
             "$PREFIX$ivB64:$ctB64"
-        }.getOrDefault(plaintext)
+        }.getOrElse { err ->
+            if (isAndroidRuntime()) {
+                throw SecurityException("SecretVault encryption failed; refusing plaintext fallback", err)
+            }
+            plaintext
+        }
     }
 
     fun decrypt(stored: String): String {

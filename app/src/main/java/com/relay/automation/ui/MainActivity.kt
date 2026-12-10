@@ -9,7 +9,6 @@ import com.relay.automation.RelayApplication
 import com.relay.automation.model.TriggerSpec
 import com.relay.automation.model.TypedValue
 import com.relay.automation.ui.theme.RelayTheme
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
@@ -40,13 +39,14 @@ class MainActivity : ComponentActivity() {
             // Clear data so configuration changes / rotation do not re-trigger the workflow
             intent.data = null
             val app = RelayApplication.instance
-            val wf = app.repository.workflows.value.firstOrNull { wf ->
-                wf.enabled && (
-                    wf.triggers.any { it is TriggerSpec.DeepLink && it.slug.equals(target, ignoreCase = true) } ||
-                        (wf.id == target && wf.allowExternalTrigger)
-                    )
-            } ?: return
-            CoroutineScope(Dispatchers.IO).launch {
+            app.appScope.launch(Dispatchers.IO) {
+                app.initialLoadJob.join()
+                val wf = app.repository.workflows.value.firstOrNull { wf ->
+                    wf.enabled && (
+                        wf.triggers.any { it is TriggerSpec.DeepLink && it.slug.equals(target, ignoreCase = true) } ||
+                            (wf.id == target && wf.allowExternalTrigger)
+                        )
+                } ?: return@launch
                 app.runner.run(
                     workflow = wf,
                     triggerSource = "Deep Link",

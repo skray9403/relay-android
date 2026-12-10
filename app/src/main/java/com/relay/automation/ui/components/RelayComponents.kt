@@ -43,6 +43,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -98,153 +99,167 @@ fun <T> RelayFloatingBottomBar(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 items.forEach { item ->
-                    val isSelected = selectedItem == item.id
-                    val interactionSource = remember { MutableInteractionSource() }
-                    val isPressed by interactionSource.collectIsPressedAsState()
-
-                    val activeBgColor by animateColorAsState(
-                        targetValue = if (isSelected) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            Color.Transparent
-                        },
-                        animationSpec = spring(
-                            dampingRatio = 0.85f,
-                            stiffness = Spring.StiffnessMediumLow
-                        ),
-                        label = "RelayFloatingNavBg"
+                    RelayFloatingNavTab(
+                        item = item,
+                        isSelected = selectedItem == item.id,
+                        onSelect = { onItemSelected(item.id) }
                     )
+                }
+            }
+        }
+    }
+}
 
-                    val activeContentColor by animateColorAsState(
-                        targetValue = if (isSelected) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        },
-                        animationSpec = spring(
-                            dampingRatio = 0.85f,
-                            stiffness = Spring.StiffnessMediumLow
-                        ),
-                        label = "RelayFloatingNavContent"
-                    )
+@Composable
+private fun <T> RelayFloatingNavTab(
+    item: RelayFloatingNavItem<T>,
+    isSelected: Boolean,
+    onSelect: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
 
-                    val itemHorizontalPadding by animateDpAsState(
-                        targetValue = if (isSelected) 18.dp else 14.dp,
-                        animationSpec = spring(
-                            dampingRatio = 0.85f,
-                            stiffness = Spring.StiffnessMediumLow
-                        ),
-                        label = "RelayFloatingNavPadding"
-                    )
+    val activeBgColorState = animateColorAsState(
+        targetValue = if (isSelected) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            Color.Transparent
+        },
+        animationSpec = spring(
+            dampingRatio = 0.85f,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "RelayFloatingNavBg"
+    )
 
-                    val iconScale by animateFloatAsState(
-                        targetValue = if (isSelected) 1.1f else 1.0f,
-                        animationSpec = spring(
-                            dampingRatio = 0.7f,
-                            stiffness = Spring.StiffnessMediumLow
-                        ),
-                        label = "RelayFloatingNavIconScale"
-                    )
+    val activeContentColor by animateColorAsState(
+        targetValue = if (isSelected) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        },
+        animationSpec = spring(
+            dampingRatio = 0.85f,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "RelayFloatingNavContent"
+    )
 
-                    val pressScale by animateFloatAsState(
-                        targetValue = if (isPressed) 0.94f else 1.0f,
-                        animationSpec = spring(
-                            dampingRatio = 0.8f,
-                            stiffness = Spring.StiffnessHigh
-                        ),
-                        label = "RelayFloatingNavPressScale"
-                    )
+    val itemHorizontalPadding by animateDpAsState(
+        targetValue = if (isSelected) 18.dp else 14.dp,
+        animationSpec = spring(
+            dampingRatio = 0.85f,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "RelayFloatingNavPadding"
+    )
 
-                    Box(
-                        modifier = Modifier
-                            .semantics {
-                                role = Role.Tab
-                                selected = isSelected
-                            }
-                            .graphicsLayer {
-                                scaleX = pressScale
-                                scaleY = pressScale
-                            }
-                            .clip(CircleShape)
-                            .background(activeBgColor)
-                            .clickable(
-                                interactionSource = interactionSource,
-                                indication = ripple(bounded = true),
-                                onClick = { onItemSelected(item.id) }
-                            )
-                            .padding(horizontal = itemHorizontalPadding, vertical = 10.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
-                                contentDescription = if (isSelected) null else item.label,
-                                tint = activeContentColor,
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .graphicsLayer {
-                                        scaleX = iconScale
-                                        scaleY = iconScale
-                                    }
-                            )
-                            AnimatedVisibility(
-                                visible = isSelected,
-                                enter = fadeIn(
-                                    animationSpec = spring(
-                                        dampingRatio = 0.85f,
-                                        stiffness = Spring.StiffnessMediumLow
-                                    )
-                                ) + expandHorizontally(
-                                    expandFrom = Alignment.Start,
-                                    clip = true,
-                                    animationSpec = spring(
-                                        dampingRatio = 0.85f,
-                                        stiffness = Spring.StiffnessMediumLow
-                                    )
-                                ) + slideInHorizontally(
-                                    initialOffsetX = { -it },
-                                    animationSpec = spring(
-                                        dampingRatio = 0.85f,
-                                        stiffness = Spring.StiffnessMediumLow
-                                    )
-                                ),
-                                exit = fadeOut(
-                                    animationSpec = spring(
-                                        dampingRatio = 0.85f,
-                                        stiffness = Spring.StiffnessMediumLow
-                                    )
-                                ) + shrinkHorizontally(
-                                    shrinkTowards = Alignment.Start,
-                                    clip = true,
-                                    animationSpec = spring(
-                                        dampingRatio = 0.85f,
-                                        stiffness = Spring.StiffnessMediumLow
-                                    )
-                                ) + slideOutHorizontally(
-                                    targetOffsetX = { -it },
-                                    animationSpec = spring(
-                                        dampingRatio = 0.85f,
-                                        stiffness = Spring.StiffnessMediumLow
-                                    )
-                                )
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = item.label,
-                                        color = activeContentColor,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                            }
-                        }
+    val iconScaleState = animateFloatAsState(
+        targetValue = if (isSelected) 1.1f else 1.0f,
+        animationSpec = spring(
+            dampingRatio = 0.7f,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "RelayFloatingNavIconScale"
+    )
+
+    val pressScaleState = animateFloatAsState(
+        targetValue = if (isPressed) 0.94f else 1.0f,
+        animationSpec = spring(
+            dampingRatio = 0.8f,
+            stiffness = Spring.StiffnessHigh
+        ),
+        label = "RelayFloatingNavPressScale"
+    )
+
+    Box(
+        modifier = Modifier
+            .semantics {
+                role = Role.Tab
+                selected = isSelected
+            }
+            .graphicsLayer {
+                val ps = pressScaleState.value
+                scaleX = ps
+                scaleY = ps
+            }
+            .clip(CircleShape)
+            .drawBehind { drawRect(activeBgColorState.value) }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(bounded = true),
+                onClick = onSelect
+            )
+            .padding(horizontal = itemHorizontalPadding, vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
+                contentDescription = if (isSelected) null else item.label,
+                tint = activeContentColor,
+                modifier = Modifier
+                    .size(22.dp)
+                    .graphicsLayer {
+                        val s = iconScaleState.value
+                        scaleX = s
+                        scaleY = s
                     }
+            )
+            AnimatedVisibility(
+                visible = isSelected,
+                enter = fadeIn(
+                    animationSpec = spring(
+                        dampingRatio = 0.85f,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                ) + expandHorizontally(
+                    expandFrom = Alignment.Start,
+                    clip = true,
+                    animationSpec = spring(
+                        dampingRatio = 0.85f,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                ) + slideInHorizontally(
+                    initialOffsetX = { -it },
+                    animationSpec = spring(
+                        dampingRatio = 0.85f,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                ),
+                exit = fadeOut(
+                    animationSpec = spring(
+                        dampingRatio = 0.85f,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                ) + shrinkHorizontally(
+                    shrinkTowards = Alignment.Start,
+                    clip = true,
+                    animationSpec = spring(
+                        dampingRatio = 0.85f,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                ) + slideOutHorizontally(
+                    targetOffsetX = { -it },
+                    animationSpec = spring(
+                        dampingRatio = 0.85f,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                )
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = item.label,
+                        color = activeContentColor,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }

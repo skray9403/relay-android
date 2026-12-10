@@ -214,4 +214,44 @@ class RelayCoreUnitTests {
         assertFalse(WorkflowRunner.isPrivilegedBlock(ActionBlock.ShowNotification(titleExpr = "Hi", bodyExpr = "Ok")))
         assertFalse(WorkflowRunner.isPrivilegedBlock(ActionBlock.EvalExpression(expression = "1+1")))
     }
+
+    @Test
+    fun v223SecurityGuards_blockZipSlipLoopbackVariantsAndCleartextWebDav() {
+        val destDir = File(System.getProperty("java.io.tmpdir"), "relay_unzip_dir").apply { mkdirs() }
+        assertTrue(MediaFileExecutors.isSafeZipEntry(destDir, "folder/note.txt"))
+        assertFalse(MediaFileExecutors.isSafeZipEntry(destDir, "../relay_unzip_dir_evil/pwn.txt"))
+        assertFalse(MediaFileExecutors.isSafeZipEntry(destDir, "../../etc/passwd"))
+        assertFalse(MediaFileExecutors.isSafeZipEntry(destDir, ""))
+
+        // Expanded IPv4/IPv6 loopback SSRF checks
+        assertTrue(RelayHttpClient.isLoopbackOrAnyLocalHost("127.0.0.2"))
+        assertTrue(RelayHttpClient.isLoopbackOrAnyLocalHost("[::ffff:127.0.0.1]"))
+        assertTrue(RelayHttpClient.isLoopbackOrAnyLocalHost("0:0:0:0:0:0:0:1"))
+        assertTrue(RelayHttpClient.isLoopbackOrAnyLocalHost("sub.localhost"))
+        assertFalse(RelayHttpClient.isLoopbackOrAnyLocalHost("api.github.com"))
+
+        for (badUrl in listOf(
+            "http://127.0.0.2:8765/run/test",
+            "http://[::ffff:127.0.0.1]:8765/run/test",
+            "http://[0:0:0:0:0:0:0:1]:8765/run/test"
+        )) {
+            var blocked = false
+            try {
+                RelayHttpClient.assertNotSelfWebhook(badUrl)
+            } catch (_: SecurityException) {
+                blocked = true
+            }
+            assertTrue("Expected SSRF block for $badUrl", blocked)
+        }
+
+        // WebDAV HTTPS-only guard
+        CloudSyncManager.assertSafeWebDavUrl("https://dav.example.com/relay.enc")
+        var cleartextBlocked = false
+        try {
+            CloudSyncManager.assertSafeWebDavUrl("http://dav.example.com/relay.enc")
+        } catch (_: SecurityException) {
+            cleartextBlocked = true
+        }
+        assertTrue("Cleartext WebDAV must be blocked", cleartextBlocked)
+    }
 }

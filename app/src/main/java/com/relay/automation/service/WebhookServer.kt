@@ -10,6 +10,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -21,6 +23,7 @@ import java.net.Socket
 class WebhookServer(private val scope: CoroutineScope, private val port: Int = 8765) {
     private var serverSocket: ServerSocket? = null
     private var serverJob: Job? = null
+    private val clientPermits = Semaphore(8)
 
     fun start() {
         if (serverJob?.isActive == true) return
@@ -33,7 +36,7 @@ class WebhookServer(private val scope: CoroutineScope, private val port: Int = 8
                 serverSocket = ss
                 while (isActive && !ss.isClosed) {
                     val client = runCatching { ss.accept() }.getOrNull() ?: break
-                    launch(Dispatchers.IO) { runCatching { handleClient(client) } }
+                    launch(Dispatchers.IO) { clientPermits.withPermit { runCatching { handleClient(client) } } }
                 }
             }
         }
@@ -79,9 +82,15 @@ class WebhookServer(private val scope: CoroutineScope, private val port: Int = 8
             }
 
             val body = if (contentLength > 0) {
-                val buf = CharArray(contentLength.coerceAtMost(MAX_BODY_CHARS))
-                val read = reader.read(buf, 0, buf.size)
-                if (read > 0) String(buf, 0, read) else ""
+                val toRead = contentLength.coerceAtMost(MAX_BODY_CHARS)
+                val buf = CharArray(toRead)
+                var offset = 0
+                while (offset < toRead) {
+                    val n = reader.read(buf, offset, toRead - offset)
+                    if (n <= 0) break
+                    offset += n
+                }
+                if (offset > 0) String(buf, 0, offset) else ""
             } else ""
 
             val uri = Uri.parse("http://localhost$rawPath")

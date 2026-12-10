@@ -12,7 +12,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -39,7 +39,7 @@ class RelayWidgetConfigureActivity : ComponentActivity() {
 
         setContent {
             RelayTheme {
-                val workflows by RelayApplication.instance.repository.workflows.collectAsState()
+                val workflows by RelayApplication.instance.repository.workflows.collectAsStateWithLifecycle()
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     Column(
                         modifier = Modifier
@@ -68,7 +68,7 @@ class RelayWidgetConfigureActivity : ComponentActivity() {
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                items(workflows, key = { it.id }) { wf ->
+                                items(workflows, key = { it.id }, contentType = { "widget_workflow_row" }) { wf ->
                                     val isCurrent = wf.id == currentBoundId
                                     Surface(
                                         shape = RoundedCornerShape(20.dp),

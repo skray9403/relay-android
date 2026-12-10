@@ -28,6 +28,17 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 object MediaFileExecutors {
+    private const val MAX_ZIP_ENTRIES = 200
+    private const val MAX_UNZIP_BYTES = 50L * 1024L * 1024L // 50 MB total extraction cap
+    private val safeFileNameRegex = Regex("[^a-zA-Z0-9_-]")
+
+    internal fun isSafeZipEntry(destDir: File, entryName: String): Boolean {
+        if (entryName.isBlank()) return false
+        val destCanonical = destDir.canonicalFile
+        val destPrefix = destCanonical.path + File.separator
+        val outCanonical = File(destCanonical, entryName).canonicalFile
+        return outCanonical.path.startsWith(destPrefix)
+    }
     private fun toShareableUri(context: Context, file: File): String = runCatching {
         FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file).toString()
     }.getOrElse { Uri.fromFile(file).toString() }
@@ -101,21 +112,39 @@ object MediaFileExecutors {
             }
             "UNZIP" -> {
                 if (!target.exists()) throw IllegalStateException("Archive not found: ${target.absolutePath}")
-                val destDir = File(relayRoot(context), target.nameWithoutExtension.ifBlank { "unzipped" })
+                val destDir = File(relayRoot(context), target.nameWithoutExtension.ifBlank { "unzipped" }).canonicalFile
                 destDir.mkdirs()
                 val extracted = mutableListOf<String>()
+                var entryCount = 0
+                var totalBytes = 0L
+                val buf = ByteArray(8192)
                 ZipInputStream(FileInputStream(target)).use { zis ->
                     var entry = zis.nextEntry
                     while (entry != null) {
-                        val outFile = File(destDir, entry.name)
-                        if (outFile.canonicalPath.startsWith(destDir.canonicalPath)) {
-                            if (entry.isDirectory) {
-                                outFile.mkdirs()
-                            } else {
-                                outFile.parentFile?.mkdirs()
-                                FileOutputStream(outFile).use { zis.copyTo(it) }
-                                extracted.add(outFile.absolutePath)
+                        entryCount++
+                        if (entryCount > MAX_ZIP_ENTRIES) {
+                            throw SecurityException("Zip extraction blocked: exceeded $MAX_ZIP_ENTRIES entry limit")
+                        }
+                        if (!isSafeZipEntry(destDir, entry.name)) {
+                            throw SecurityException("Zip Slip blocked: entry escapes extraction directory")
+                        }
+                        val outFile = File(destDir, entry.name).canonicalFile
+                        if (entry.isDirectory) {
+                            outFile.mkdirs()
+                        } else {
+                            outFile.parentFile?.mkdirs()
+                            FileOutputStream(outFile).use { fos ->
+                                while (true) {
+                                    val read = zis.read(buf)
+                                    if (read <= 0) break
+                                    totalBytes += read
+                                    if (totalBytes > MAX_UNZIP_BYTES) {
+                                        throw SecurityException("Zip Bomb blocked: exceeded ${MAX_UNZIP_BYTES / (1024 * 1024)} MB extraction limit")
+                                    }
+                                    fos.write(buf, 0, read)
+                                }
                             }
+                            extracted.add(outFile.absolutePath)
                         }
                         zis.closeEntry()
                         entry = zis.nextEntry
@@ -130,10 +159,19 @@ object MediaFileExecutors {
     private fun loadBitmapFromInput(context: Context, rawUriOrPath: String): Bitmap {
         val trimmed = rawUriOrPath.trim()
         if (trimmed.isBlank()) throw IllegalArgumentException("Image URI or file path is empty")
-        val uri = if (trimmed.startsWith("content://") || trimmed.startsWith("file://")) {
-            Uri.parse(trimmed)
-        } else {
-            Uri.fromFile(resolveTargetFile(context, trimmed))
+        val uri = when {
+            trimmed.startsWith("content://") -> Uri.parse(trimmed)
+            trimmed.startsWith("file://") -> {
+                val rawPath = Uri.parse(trimmed).path.orEmpty()
+                val root = relayRoot(context).canonicalFile
+                val rootPrefix = root.path + File.separator
+                val candidate = File(rawPath).canonicalFile
+                if (!candidate.path.startsWith(rootPrefix)) {
+                    throw SecurityException("Blocked file:// image outside Relay sandbox directory")
+                }
+                Uri.fromFile(candidate)
+            }
+            else -> Uri.fromFile(resolveTargetFile(context, trimmed))
         }
         val maxDim = 2048
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -144,7 +182,6 @@ object MediaFileExecutors {
         }
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
         val bmp = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
-            ?: BitmapFactory.decodeFile(uri.path, opts)
             ?: throw IllegalStateException("Could not decode image from $trimmed")
         return bmp
     }
@@ -198,7 +235,7 @@ object MediaFileExecutors {
         val title = ExpressionResolver.resolve(block.titleExpr, ctx).ifBlank { "Relay Document" }
         val content = ExpressionResolver.resolve(block.contentExpr, ctx)
         val pdfDir = File(relayRoot(context), "pdfs").apply { mkdirs() }
-        val safeName = title.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(40).ifBlank { "relay_doc" }
+        val safeName = title.replace(safeFileNameRegex, "_").take(40).ifBlank { "relay_doc" }
         val outFile = File(pdfDir, "${safeName}_${System.currentTimeMillis()}.pdf")
 
         val doc = PdfDocument()

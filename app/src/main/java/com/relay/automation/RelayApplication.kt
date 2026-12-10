@@ -9,6 +9,7 @@ import com.relay.automation.service.SystemIntegrationManager
 import com.relay.automation.service.TriggerScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
@@ -20,7 +21,10 @@ class RelayApplication : Application() {
     lateinit var runner: WorkflowRunner
         private set
 
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    lateinit var initialLoadJob: Job
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -28,7 +32,7 @@ class RelayApplication : Application() {
         repository = RelayRepository(this)
         promptBus = InteractivePromptBus()
         runner = WorkflowRunner(this, repository, promptBus)
-        appScope.launch {
+        initialLoadJob = appScope.launch {
             repository.refreshAll()
             repository.seedPresetsIfEmpty()
             val current = repository.workflows.value
