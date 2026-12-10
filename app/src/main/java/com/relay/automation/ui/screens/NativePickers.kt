@@ -170,7 +170,7 @@ fun TaskerPluginPickerDialog(
                     modifier = Modifier.heightIn(max = 300.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(plugins, key = { "${p.packageName}/${p.activityClass}" }, contentType = { "plugin_row" }) { p ->
+                    items(plugins, key = { "${it.packageName}/${it.activityClass}" }, contentType = { "plugin_row" }) { p ->
                         FilledTonalButton(
                             onClick = { onSelect(p) },
                             modifier = Modifier.fillMaxWidth()
