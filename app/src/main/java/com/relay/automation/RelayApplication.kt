@@ -29,6 +29,7 @@ class RelayApplication : Application() {
         promptBus = InteractivePromptBus()
         runner = WorkflowRunner(this, repository, promptBus)
         appScope.launch {
+            repository.refreshAll()
             repository.seedPresetsIfEmpty()
             val current = repository.workflows.value
             TriggerScheduler.syncAll(this@RelayApplication, current)

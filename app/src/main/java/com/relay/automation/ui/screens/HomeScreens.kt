@@ -14,6 +14,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -206,7 +208,7 @@ fun RelaysScreen(
         }
 
         if (activeRules.isNotEmpty()) {
-            itemsIndexed(activeRules, key = { _, wf -> "active_${wf.id}" }) { index, wf ->
+            itemsIndexed(activeRules, key = { _, wf -> "active_${wf.id}" }, contentType = { _, _ -> "workflow_row" }) { index, wf ->
                 val isShortcut = wf.kind != WorkflowKind.RULE
                 val isRunning = runningId == wf.id
                 PixelRuleRow(
@@ -239,7 +241,7 @@ fun RelaysScreen(
                     modifier = Modifier.padding(start = 8.dp, top = 20.dp, bottom = 8.dp)
                 )
             }
-            itemsIndexed(pausedRules, key = { _, wf -> "paused_${wf.id}" }) { index, wf ->
+            itemsIndexed(pausedRules, key = { _, wf -> "paused_${wf.id}" }, contentType = { _, _ -> "workflow_row" }) { index, wf ->
                 val isShortcut = wf.kind != WorkflowKind.RULE
                 val isRunning = runningId == wf.id
                 PixelRuleRow(
@@ -392,8 +394,11 @@ fun GalleryScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.height(14.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(GalleryCategory.entries, key = { it.name }) { cat ->
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    GalleryCategory.entries.forEach { cat ->
                         FilterChip(
                             selected = selectedCategory == cat,
                             onClick = { selectedCategory = cat },
@@ -404,7 +409,7 @@ fun GalleryScreen(
             }
         }
 
-        itemsIndexed(visibleItems, key = { _, item -> item.workflow.id }) { index, item ->
+        itemsIndexed(visibleItems, key = { _, item -> item.workflow.id }, contentType = { _, _ -> "gallery_item" }) { index, item ->
             val installed = existingIds.contains(item.workflow.id)
             RelaySegmentedRow(
                 title = item.workflow.name,
@@ -779,7 +784,7 @@ private fun ActivityLogSheet(
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 val recent = logs.take(25)
-                itemsIndexed(recent, key = { _, l -> l.id }) { idx, log ->
+                itemsIndexed(recent, key = { _, l -> l.id }, contentType = { _, _ -> "log_row" }) { idx, log ->
                     val expanded = expandedId == log.id
                     RelaySegmentedRow(
                         title = log.workflowName,
@@ -885,7 +890,7 @@ private fun PermissionsSheet(
             modifier = Modifier.heightIn(max = 460.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            itemsIndexed(rows) { idx, (label, ok, action) ->
+            itemsIndexed(rows, key = { _, (label, _, _) -> label }, contentType = { _, _ -> "perm_row" }) { idx, (label, ok, action) ->
                 RelaySegmentedRow(
                     title = label,
                     subtitle = if (ok) "Allowed" else "Tap to allow",
@@ -957,7 +962,7 @@ private fun QsTilesSheet(
             title = { Text("Assign Tile #$slot") },
             text = {
                 LazyColumn(modifier = Modifier.heightIn(max = 280.dp)) {
-                    items(workflows, key = { it.id }) { wf ->
+                    items(workflows, key = { it.id }, contentType = { "qs_wf" }) { wf ->
                         TextButton(
                             onClick = {
                                 onBindQuickTile(slot, wf.id)
@@ -1035,7 +1040,7 @@ private fun VariablesAndSyncSheet(
                 }) { Text("Add") }
             }
         }
-        items(variables, key = { it.key }) { v ->
+        items(variables, key = { it.key }, contentType = { "var_row" }) { v ->
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("%${v.key} = ${if (v.isSecret) "••••" else v.value}", style = RelayMonoStyle, modifier = Modifier.weight(1f))
                 IconButton(onClick = { onDeleteVariable(v.key) }) {

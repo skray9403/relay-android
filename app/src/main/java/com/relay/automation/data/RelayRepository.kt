@@ -21,6 +21,7 @@ class RelayRepository(context: Context) {
     private val appContext = context.applicationContext
     private val dbHelper = RelayDatabase(appContext)
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val dbScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
 
     // Compact JSON for fast, small SQLite storage
     private val dbJson = Json {
@@ -45,9 +46,7 @@ class RelayRepository(context: Context) {
     private val _logs = MutableStateFlow<List<ExecutionLog>>(emptyList())
     val logs: StateFlow<List<ExecutionLog>> = _logs.asStateFlow()
 
-    init {
-        refreshAll()
-    }
+    // Startup load is dispatched off the main thread by RelayApplication.onCreate()
 
     fun refreshAll() {
         _workflows.value = loadWorkflows()
@@ -105,19 +104,21 @@ class RelayRepository(context: Context) {
 
     fun upsertWorkflow(workflow: Workflow) {
         val updated = workflow.copy(updatedAtMs = System.currentTimeMillis())
-        val cv = ContentValues().apply {
-            put("id", updated.id)
-            put("payload", dbJson.encodeToString(updated))
-            put("updated_at", updated.updatedAtMs)
-        }
-        dbHelper.writableDatabase.insertWithOnConflict(
-            "workflows", null, cv, SQLiteDatabase.CONFLICT_REPLACE
-        )
-        // Incremental in-memory StateFlow update instead of full-table reload
+        // Incremental in-memory StateFlow update for instant UI responsiveness
         val nextList = (_workflows.value.filterNot { it.id == updated.id } + updated)
             .sortedByDescending { it.updatedAtMs }
         _workflows.value = nextList
 
+        dbScope.launch {
+            val cv = ContentValues().apply {
+                put("id", updated.id)
+                put("payload", dbJson.encodeToString(updated))
+                put("updated_at", updated.updatedAtMs)
+            }
+            dbHelper.writableDatabase.insertWithOnConflict(
+                "workflows", null, cv, SQLiteDatabase.CONFLICT_REPLACE
+            )
+        }
         ioScope.launch {
             TriggerScheduler.syncAll(appContext, nextList)
             RelayForegroundService.syncServiceState(appContext, nextList)
@@ -145,9 +146,11 @@ class RelayRepository(context: Context) {
 
     fun deleteWorkflow(id: String) {
         val existing = _workflows.value.find { it.id == id }
-        dbHelper.writableDatabase.delete("workflows", "id = ?", arrayOf(id))
         val nextList = _workflows.value.filterNot { it.id == id }
         _workflows.value = nextList
+        dbScope.launch {
+            dbHelper.writableDatabase.delete("workflows", "id = ?", arrayOf(id))
+        }
         ioScope.launch {
             existing?.let { TriggerScheduler.cancelWorkflow(appContext, it) }
             RelayForegroundService.syncServiceState(appContext, nextList)
@@ -166,46 +169,54 @@ class RelayRepository(context: Context) {
         val cleanKey = key.trim().removePrefix("%")
         if (cleanKey.isBlank()) return
         val now = System.currentTimeMillis()
-        val storedValue = if (isSecret) SecretVault.encrypt(value) else value
-        val cv = ContentValues().apply {
-            put("var_key", cleanKey)
-            put("var_value", storedValue)
-            put("is_secret", if (isSecret) 1 else 0)
-            put("updated_at", now)
-        }
-        dbHelper.writableDatabase.insertWithOnConflict(
-            "variables", null, cv, SQLiteDatabase.CONFLICT_REPLACE
-        )
         val entry = VariableEntry(cleanKey, value, isSecret, now)
         _variables.value = (_variables.value.filterNot { it.key == cleanKey } + entry).sortedBy { it.key }
+        dbScope.launch {
+            val storedValue = if (isSecret) SecretVault.encrypt(value) else value
+            val cv = ContentValues().apply {
+                put("var_key", cleanKey)
+                put("var_value", storedValue)
+                put("is_secret", if (isSecret) 1 else 0)
+                put("updated_at", now)
+            }
+            dbHelper.writableDatabase.insertWithOnConflict(
+                "variables", null, cv, SQLiteDatabase.CONFLICT_REPLACE
+            )
+        }
     }
 
     fun deleteVariable(key: String) {
-        dbHelper.writableDatabase.delete("variables", "var_key = ?", arrayOf(key))
         _variables.value = _variables.value.filterNot { it.key == key }
+        dbScope.launch {
+            dbHelper.writableDatabase.delete("variables", "var_key = ?", arrayOf(key))
+        }
     }
 
     fun getGlobalVariablesMap(): Map<String, String> =
         _variables.value.associate { it.key to it.value }
 
     fun recordLog(log: ExecutionLog) {
-        val db = dbHelper.writableDatabase
-        val cv = ContentValues().apply {
-            put("id", log.id)
-            put("payload", dbJson.encodeToString(log))
-            put("timestamp_ms", log.timestampMs)
-        }
-        db.insertWithOnConflict("execution_logs", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-        // Prune SQLite logs beyond latest 200 entries so DB never grows unbounded
-        db.execSQL(
-            "DELETE FROM execution_logs WHERE id NOT IN (SELECT id FROM execution_logs ORDER BY timestamp_ms DESC LIMIT 200)"
-        )
         _logs.value = (listOf(log) + _logs.value.filterNot { it.id == log.id }).take(100)
+        dbScope.launch {
+            val db = dbHelper.writableDatabase
+            val cv = ContentValues().apply {
+                put("id", log.id)
+                put("payload", dbJson.encodeToString(log))
+                put("timestamp_ms", log.timestampMs)
+            }
+            db.insertWithOnConflict("execution_logs", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            // Prune SQLite logs beyond latest 200 entries so DB never grows unbounded
+            db.execSQL(
+                "DELETE FROM execution_logs WHERE id NOT IN (SELECT id FROM execution_logs ORDER BY timestamp_ms DESC LIMIT 200)"
+            )
+        }
     }
 
     fun clearLogs() {
-        dbHelper.writableDatabase.delete("execution_logs", null, null)
         _logs.value = emptyList()
+        dbScope.launch {
+            dbHelper.writableDatabase.delete("execution_logs", null, null)
+        }
     }
 
     fun exportBackupJson(includeSecrets: Boolean = false): String {

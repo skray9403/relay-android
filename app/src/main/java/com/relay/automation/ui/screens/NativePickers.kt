@@ -99,7 +99,7 @@ fun AppPickerDialog(
                     modifier = Modifier.heightIn(max = 320.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(filtered, key = { it.packageName }) { app ->
+                    items(filtered, key = { it.packageName }, contentType = { "app_row" }) { app ->
                         FilledTonalButton(
                             onClick = { onSelect(app) },
                             modifier = Modifier.fillMaxWidth()
@@ -137,7 +137,7 @@ fun BluetoothPickerDialog(
                     modifier = Modifier.heightIn(max = 300.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(devices) { name ->
+                    items(devices, key = { it }, contentType = { "bt_row" }) { name ->
                         FilledTonalButton(
                             onClick = { onSelect(name) },
                             modifier = Modifier.fillMaxWidth()
@@ -170,7 +170,7 @@ fun TaskerPluginPickerDialog(
                     modifier = Modifier.heightIn(max = 300.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(plugins) { p ->
+                    items(plugins, key = { "${p.packageName}/${p.activityClass}" }, contentType = { "plugin_row" }) { p ->
                         FilledTonalButton(
                             onClick = { onSelect(p) },
                             modifier = Modifier.fillMaxWidth()

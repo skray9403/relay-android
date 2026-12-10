@@ -129,7 +129,7 @@ private fun MagicTokenRow(
                     modifier = Modifier.heightIn(max = 320.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    itemsIndexed(upstreamBlocks) { idx, blk ->
+                    itemsIndexed(upstreamBlocks, key = { _, blk -> blk.id }, contentType = { _, _ -> "upstream_block" }) { idx, blk ->
                         FilledTonalButton(
                             onClick = {
                                 onInsert("@${blk.id}")
@@ -641,7 +641,7 @@ private fun NestedActionListSection(
                     modifier = Modifier.heightIn(max = 320.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    itemsIndexed(options) { _, pair ->
+                    itemsIndexed(options, key = { _, pair -> pair.first }, contentType = { _, _ -> "option_row" }) { _, pair ->
                         FilledTonalButton(
                             onClick = {
                                 val newIdx = blocks.size
@@ -1107,7 +1107,7 @@ fun ActionEditorDialog(
                     modifier = Modifier.heightIn(max = 320.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    itemsIndexed(allWfs) { _, wfItem ->
+                    itemsIndexed(allWfs, key = { _, wfItem -> wfItem.id }, contentType = { _, _ -> "wf_pick" }) { _, wfItem ->
                         FilledTonalButton(
                             onClick = {
                                 val a = current

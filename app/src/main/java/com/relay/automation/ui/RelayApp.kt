@@ -25,6 +25,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -112,8 +113,8 @@ fun RelayApp() {
         )
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val isExpanded = maxWidth >= 840.dp
+    val isExpanded = LocalConfiguration.current.screenWidthDp >= 840
+    Box(modifier = Modifier.fillMaxSize()) {
 
         if (!isExpanded && editingWorkflow != null) {
             BackHandler {

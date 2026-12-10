@@ -251,7 +251,7 @@ fun WorkflowEditorScreen(
                 )
             }
 
-            itemsIndexed(wf.triggers, key = { idx, t -> "tr_${idx}_${t.hashCode()}" }) { idx, trigger ->
+            itemsIndexed(wf.triggers, key = { _, t -> "tr_${t.id}" }, contentType = { _, _ -> "trigger" }) { idx, trigger ->
                 RelaySegmentedRow(
                     title = trigger.summary,
                     position = segmentPosition(idx, wf.triggers.size + 1),
@@ -289,7 +289,7 @@ fun WorkflowEditorScreen(
                 )
             }
 
-            itemsIndexed(wf.actions, key = { _, b -> "act_${b.id}" }) { idx, block ->
+            itemsIndexed(wf.actions, key = { _, b -> "act_${b.id}" }, contentType = { _, _ -> "action" }) { idx, block ->
                 val trace = liveTraces[block.id]
                 val traceSubtitle = trace?.let { t ->
                     val status = if (t.success) "${t.durationMs}ms" else "Failed"
@@ -347,7 +347,7 @@ fun WorkflowEditorScreen(
                         modifier = Modifier.padding(start = 8.dp, top = 22.dp, bottom = 8.dp)
                     )
                 }
-                itemsIndexed(wf.constraints, key = { idx, c -> "c_${idx}_${c.hashCode()}" }) { idx, c ->
+                itemsIndexed(wf.constraints, key = { _, c -> "c_${c.id}" }, contentType = { _, _ -> "constraint" }) { idx, c ->
                     RelaySegmentedRow(
                         title = c.summary,
                         position = segmentPosition(idx, wf.constraints.size),
@@ -376,7 +376,7 @@ fun WorkflowEditorScreen(
                         modifier = Modifier.padding(start = 8.dp, top = 22.dp, bottom = 8.dp)
                     )
                 }
-                itemsIndexed(wf.exitActions, key = { _, b -> "exit_${b.id}" }) { idx, block ->
+                itemsIndexed(wf.exitActions, key = { _, b -> "exit_${b.id}" }, contentType = { _, _ -> "exit_action" }) { idx, block ->
                     RelaySegmentedRow(
                         title = "${idx + 1}. ${block.label}",
                         position = segmentPosition(idx, wf.exitActions.size),
@@ -634,7 +634,7 @@ private fun SearchablePickerSheet(
                 modifier = Modifier.heightIn(max = 420.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                itemsIndexed(indexed, key = { _, pair -> pair.first }) { pos, (origIdx, label) ->
+                itemsIndexed(indexed, key = { _, pair -> pair.first }, contentType = { _, _ -> "picker_item" }) { pos, (origIdx, label) ->
                     RelaySegmentedRow(
                         title = label,
                         position = segmentPosition(pos, indexed.size),
