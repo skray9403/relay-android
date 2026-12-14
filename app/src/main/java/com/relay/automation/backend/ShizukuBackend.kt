@@ -42,9 +42,15 @@ object ShizukuBackend {
         val tOut = Thread { readBounded(proc.inputStream, outBuf) }.apply { isDaemon = true; start() }
         val tErr = Thread { readBounded(proc.errorStream, errBuf) }.apply { isDaemon = true; start() }
 
-        val finished = proc.waitFor(SHELL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        if (!finished) {
-            proc.destroyForcibly()
+        val waitThread = Thread {
+            runCatching { proc.waitFor() }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+        waitThread.join(SHELL_TIMEOUT_SECONDS * 1000L)
+        if (waitThread.isAlive) {
+            runCatching { proc.destroyForcibly() }
             throw IllegalStateException("Shell command timed out after ${SHELL_TIMEOUT_SECONDS}s")
         }
         tOut.join(1000)
