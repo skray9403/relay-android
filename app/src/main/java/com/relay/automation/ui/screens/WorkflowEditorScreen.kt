@@ -439,6 +439,7 @@ fun WorkflowEditorScreen(
             "Device boot completed" to TriggerSpec.BootCompleted(),
             "App opened" to TriggerSpec.AppLaunched(packageName = ""),
             "App closed" to TriggerSpec.AppClosed(packageName = ""),
+            "Smart 5G boost & stall healer" to TriggerSpec.Smart5gBoost(),
             "Notification received" to TriggerSpec.NotificationReceived(),
             "Broadcast intent received" to TriggerSpec.IntentReceived()
         )

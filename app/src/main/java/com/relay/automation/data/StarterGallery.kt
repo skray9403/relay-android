@@ -121,6 +121,16 @@ object StarterGallery {
                 ActionBlock.SetDnd(mode = "PRIORITY"),
                 ActionBlock.SetRingerMode(mode = "VIBRATE")
             )
+        ),
+        Workflow(
+            id = "tpl_smart_5g_boost",
+            name = "Smart 5G Boost & Stall Healer",
+            description = "Unified zero-overhead state machine: boosts to 5G above 4 Mbps (5s), drops to 4G below 1.5 Mbps or on Screen Off / Wi-Fi, heals 5G stalls via svc data cycle, and gates 5G for 5 min with passive fiveg_lock_until.",
+            kind = WorkflowKind.RULE,
+            enabled = false,
+            accentHex = 0xFF00695C,
+            triggers = listOf(TriggerSpec.Smart5gBoost()),
+            actions = emptyList()
         )
     )
 }

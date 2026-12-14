@@ -60,14 +60,22 @@ class RelayForegroundService : Service() {
     private var registeredCustomActions: Set<String> = emptySet()
     private val webhookServer by lazy { WebhookServer(scope) }
     private var webhookRunning = false
+    private var smart5gController: Smart5gController? = null
+    private var smart5gWorkflowId: String? = null
 
     private val systemReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 Intent.ACTION_POWER_CONNECTED -> dispatchCharging(true)
                 Intent.ACTION_POWER_DISCONNECTED -> dispatchCharging(false)
-                Intent.ACTION_SCREEN_ON -> dispatchScreenEvent("SCREEN_ON")
-                Intent.ACTION_SCREEN_OFF -> dispatchScreenEvent("SCREEN_OFF")
+                Intent.ACTION_SCREEN_ON -> {
+                    smart5gController?.onScreenEvent(true)
+                    dispatchScreenEvent("SCREEN_ON")
+                }
+                Intent.ACTION_SCREEN_OFF -> {
+                    smart5gController?.onScreenEvent(false)
+                    dispatchScreenEvent("SCREEN_OFF")
+                }
                 Intent.ACTION_USER_PRESENT -> dispatchScreenEvent("USER_PRESENT")
                 Intent.ACTION_BATTERY_CHANGED -> {
                     val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
@@ -119,6 +127,9 @@ class RelayForegroundService : Service() {
         unregisterSystemReceiver()
         unregisterCustomIntentReceiver()
         unregisterWifiCallback()
+        smart5gController?.stop()
+        smart5gController = null
+        smart5gWorkflowId = null
         if (webhookRunning) {
             webhookServer.stop()
             webhookRunning = false
@@ -178,7 +189,7 @@ class RelayForegroundService : Service() {
             if (activeTriggers.any { it is TriggerSpec.BatteryLevel }) {
                 add(Intent.ACTION_BATTERY_CHANGED)
             }
-            if (activeTriggers.any { it is TriggerSpec.ScreenEvent }) {
+            if (activeTriggers.any { it is TriggerSpec.ScreenEvent || it is TriggerSpec.Smart5gBoost }) {
                 add(Intent.ACTION_SCREEN_ON)
                 add(Intent.ACTION_SCREEN_OFF)
                 add(Intent.ACTION_USER_PRESENT)
@@ -209,7 +220,7 @@ class RelayForegroundService : Service() {
         }
 
         // 2. Wi-Fi NetworkCallback only when an enabled WifiState rule exists
-        val needsWifi = activeTriggers.any { it is TriggerSpec.WifiState }
+        val needsWifi = activeTriggers.any { it is TriggerSpec.WifiState || it is TriggerSpec.Smart5gBoost }
         if (needsWifi && networkCallback == null) {
             registerWifiCallback()
         } else if (!needsWifi && networkCallback != null) {
@@ -234,6 +245,26 @@ class RelayForegroundService : Service() {
             .toSet()
         if (customActions != registeredCustomActions) {
             updateCustomIntentReceiver(customActions)
+        }
+
+        // 5. Unified Smart 5G Boost & Stall-Healer state machine
+        val activeSmart5g = Smart5gController.findActiveSpec(workflows)
+        if (activeSmart5g == null) {
+            smart5gController?.stop()
+            smart5gController = null
+            smart5gWorkflowId = null
+        } else {
+            val (wf, trig) = activeSmart5g
+            val cfg = Smart5gConfig.fromTrigger(trig)
+            if (smart5gController == null || smart5gWorkflowId != wf.id) {
+                smart5gController?.stop()
+                smart5gWorkflowId = wf.id
+                smart5gController = Smart5gController(applicationContext, wf.id, wf.name, cfg).also {
+                    it.start()
+                }
+            } else {
+                smart5gController?.updateConfig(cfg)
+            }
         }
 
         val liveCount = activeTriggers.count { isLiveTrigger(it) }
@@ -306,8 +337,14 @@ class RelayForegroundService : Service() {
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .build()
         val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = dispatchWifi(true)
-            override fun onLost(network: Network) = dispatchWifi(false)
+            override fun onAvailable(network: Network) {
+                smart5gController?.onWifiStateChanged(true)
+                dispatchWifi(true)
+            }
+            override fun onLost(network: Network) {
+                smart5gController?.onWifiStateChanged(false)
+                dispatchWifi(false)
+            }
         }
         networkCallback = cb
         runCatching { cm.registerNetworkCallback(req, cb) }
@@ -474,7 +511,8 @@ class RelayForegroundService : Service() {
             is TriggerSpec.Webhook,
             is TriggerSpec.PowerSavingState,
             is TriggerSpec.DndState,
-            is TriggerSpec.AndroidAutoState -> true
+            is TriggerSpec.AndroidAutoState,
+            is TriggerSpec.Smart5gBoost -> true
             else -> false
         }
 

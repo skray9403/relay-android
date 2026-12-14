@@ -290,6 +290,7 @@ private fun PixelRuleRow(
     val icon = remember(workflow.triggers, isShortcut) {
         when {
             isShortcut -> Icons.Rounded.PlayCircleOutline
+            workflow.triggers.any { it is TriggerSpec.Smart5gBoost } -> Icons.Rounded.SignalCellularAlt
             workflow.triggers.any { it is TriggerSpec.WifiState } -> Icons.Rounded.Wifi
             workflow.triggers.any { it is TriggerSpec.ChargingState || it is TriggerSpec.BatteryLevel } -> Icons.Rounded.BatteryChargingFull
             workflow.triggers.any { it is TriggerSpec.TimeSchedule } -> Icons.Rounded.Schedule

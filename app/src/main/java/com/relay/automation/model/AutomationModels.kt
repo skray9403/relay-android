@@ -232,6 +232,24 @@ sealed class TriggerSpec {
     ) : TriggerSpec() {
         override val summary get() = "App closed (${packageName.ifBlank { "Any" }})"
     }
+
+    // --- v2.5.0: Unified 4G/5G Boost & Stall-Healer State Machine ---
+    @Serializable @SerialName("smart_5g_boost")
+    data class Smart5gBoost(
+        override val id: String = UUID.randomUUID().toString(),
+        val boostThresholdMbps: Double = 4.0,
+        val boostWindowSeconds: Int = 5,
+        val idleThresholdMbps: Double = 1.5,
+        val idleWindowSeconds: Int = 15,
+        val stallDebounceMs: Long = 2500L,
+        val healRecheckDelayMs: Long = 6000L,
+        val healLockDurationMs: Long = 300_000L,
+        val mask4g: String = "01001111101111111111",
+        val mask5g: String = "11001111101111111111"
+    ) : TriggerSpec() {
+        override val summary get() =
+            "Smart 5G Boost (>${boostThresholdMbps} Mbps / <${idleThresholdMbps} Mbps + Stall Heal)"
+    }
 }
 
 @Serializable

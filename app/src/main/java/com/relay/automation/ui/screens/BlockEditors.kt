@@ -576,6 +576,73 @@ fun TriggerEditorDialog(
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("Pick installed app") }
                     }
+                    is TriggerSpec.Smart5gBoost -> {
+                        var boostMbps by remember(t.id) { mutableStateOf(t.boostThresholdMbps.toString()) }
+                        var boostSec by remember(t.id) { mutableStateOf(t.boostWindowSeconds.toString()) }
+                        var idleMbps by remember(t.id) { mutableStateOf(t.idleThresholdMbps.toString()) }
+                        var idleSec by remember(t.id) { mutableStateOf(t.idleWindowSeconds.toString()) }
+                        var lockMin by remember(t.id) { mutableStateOf((t.healLockDurationMs / 60_000L).toString()) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = boostMbps,
+                                onValueChange = {
+                                    boostMbps = it
+                                    it.toDoubleOrNull()?.let { v -> current = t.copy(boostThresholdMbps = v) }
+                                },
+                                label = { Text("Boost Mbps") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = boostSec,
+                                onValueChange = {
+                                    boostSec = it
+                                    it.toIntOrNull()?.let { v -> current = t.copy(boostWindowSeconds = v.coerceIn(1, 300)) }
+                                },
+                                label = { Text("Boost window (s)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = idleMbps,
+                                onValueChange = {
+                                    idleMbps = it
+                                    it.toDoubleOrNull()?.let { v -> current = t.copy(idleThresholdMbps = v) }
+                                },
+                                label = { Text("Idle Mbps") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = idleSec,
+                                onValueChange = {
+                                    idleSec = it
+                                    it.toIntOrNull()?.let { v -> current = t.copy(idleWindowSeconds = v.coerceIn(1, 600)) }
+                                },
+                                label = { Text("Idle window (s)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        OutlinedTextField(
+                            value = lockMin,
+                            onValueChange = {
+                                lockMin = it
+                                it.toLongOrNull()?.let { m ->
+                                    current = t.copy(healLockDurationMs = m.coerceIn(1L, 60L) * 60_000L)
+                                }
+                            },
+                            label = { Text("Heal 4G lock duration (min)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            "Single-writer state machine via Shizuku cmd phone. Uses passive fiveg_lock_until timestamp with zero 5-min timers and stops sampler on Screen Off / Wi-Fi.",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
                     else -> Text(t.summary)
                 }
             }
