@@ -539,16 +539,16 @@ class Smart5gController(
         }
     }
 
-    private val modemWriter = ShizukuModemWriter()
+    private val modemWriter: ShizukuModemWriter = ShizukuModemWriter()
 
-    private val validationMonitor = CellularValidationMonitor(
+    private val validationMonitor: CellularValidationMonitor = CellularValidationMonitor(
         context = context,
         scope = scope,
         debounceMs = { engine.config.stallDebounceMs },
         onStallConfirmed = { triggerHeal() }
     )
 
-    private val engine = Smart5gStateEngine(
+    private val engine: Smart5gStateEngine = Smart5gStateEngine(
         config = initialConfig,
         modemWriter = modemWriter,
         validationMonitor = validationMonitor,
