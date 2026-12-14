@@ -117,15 +117,23 @@ class ShizukuModemWriter : ModemWriter {
 
     override suspend fun enable5g(mask5g: String) {
         modemMutex.withLock {
-            val cmd = buildSetNetworkCommand(mask5g, resolveActiveDataSlotId())
-            ShizukuBackend.runPrivilegedShell(cmd)
+            val slot = resolveActiveDataSlotId().let { if (it >= 0) it else 0 }
+            val cmd = buildSetNetworkCommand(mask5g, slot)
+            val out = ShizukuBackend.runPrivilegedShell(cmd)
+            if (out.contains("failed", ignoreCase = true) || out.contains("No valid subscription", ignoreCase = true)) {
+                throw IllegalStateException("cmd phone failed: $out")
+            }
         }
     }
 
     override suspend fun dropTo4g(mask4g: String) {
         modemMutex.withLock {
-            val cmd = buildSetNetworkCommand(mask4g, resolveActiveDataSlotId())
-            ShizukuBackend.runPrivilegedShell(cmd)
+            val slot = resolveActiveDataSlotId().let { if (it >= 0) it else 0 }
+            val cmd = buildSetNetworkCommand(mask4g, slot)
+            val out = ShizukuBackend.runPrivilegedShell(cmd)
+            if (out.contains("failed", ignoreCase = true) || out.contains("No valid subscription", ignoreCase = true)) {
+                throw IllegalStateException("cmd phone failed: $out")
+            }
         }
     }
 
@@ -207,16 +215,8 @@ class CellularValidationMonitor(
                 } else {
                     val wasValidated = lastValidated == true
                     lastValidated = false
-                    if (wasValidated && debounceJob?.isActive != true) {
-                        val waitMs = debounceMs()
-                        debounceJob = scope.launch {
-                            delay(waitMs)
-                            if (callback == null) return@launch
-                            val stillInvalid = !isCellularValidatedNow()
-                            if (stillInvalid) {
-                                onStallConfirmed()
-                            }
-                        }
+                    if (wasValidated) {
+                        scheduleStallDebounce()
                     }
                 }
             }
@@ -225,12 +225,31 @@ class CellularValidationMonitor(
                 if (activeCellularNetwork == network) {
                     activeCellularNetwork = null
                 }
+                lastValidated = false
+                scheduleStallDebounce()
             }
         }
 
-        lastValidated = if (isCellularValidatedNow()) true else null
+        val currentlyValidated = isCellularValidatedNow()
+        lastValidated = if (currentlyValidated) true else false
         callback = cb
         runCatching { cm.registerNetworkCallback(request, cb) }
+        if (!currentlyValidated) {
+            scheduleStallDebounce()
+        }
+    }
+
+    @Synchronized
+    private fun scheduleStallDebounce() {
+        if (callback == null || debounceJob?.isActive == true) return
+        val waitMs = debounceMs()
+        debounceJob = scope.launch {
+            delay(waitMs)
+            if (callback == null) return@launch
+            if (!isCellularValidatedNow()) {
+                onStallConfirmed()
+            }
+        }
     }
 
     @Synchronized
@@ -326,8 +345,8 @@ class Smart5gStateEngine(
             if (isCallBlocked()) return
 
             if (netMode != NetMode.FIVE_G_BOOST) {
-                val ok = runCatching { modemWriter.enable5g(config.mask5g) }.isSuccess
-                if (ok) {
+                val res = runCatching { modemWriter.enable5g(config.mask5g) }
+                if (res.isSuccess) {
                     netMode = NetMode.FIVE_G_BOOST
                     validationMonitor.register()
                     stateStore.writeState(netMode, fivegLockUntilMs, isHealing)
@@ -340,7 +359,7 @@ class Smart5gStateEngine(
                     stateStore.recordEvent(
                         "5G Watchdog Active",
                         false,
-                        "Failed to enable 5G via Shizuku cmd phone"
+                        "Failed to enable 5G: ${res.exceptionOrNull()?.message ?: "unknown error"}"
                     )
                 }
             }
@@ -357,8 +376,8 @@ class Smart5gStateEngine(
 
             fivegLockUntilMs = 0L
             if (netMode != NetMode.FIVE_G_BOOST) {
-                val ok = runCatching { modemWriter.enable5g(config.mask5g) }.isSuccess
-                if (ok) {
+                val res = runCatching { modemWriter.enable5g(config.mask5g) }
+                if (res.isSuccess) {
                     netMode = NetMode.FIVE_G_BOOST
                     validationMonitor.register()
                     stateStore.writeState(netMode, 0L, false)
