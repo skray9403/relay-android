@@ -11,6 +11,7 @@ import android.os.PowerManager
 import android.telephony.SubscriptionManager
 import com.relay.automation.RelayApplication
 import com.relay.automation.backend.ShizukuBackend
+import rikka.shizuku.Shizuku
 import com.relay.automation.model.ExecutionLog
 import com.relay.automation.model.TriggerSpec
 import com.relay.automation.model.Workflow
@@ -681,6 +682,15 @@ class Smart5gController(
     private var samplerJob: Job? = null
     private var healJob: Job? = null
     private var restoreJob: Job? = null
+    private val binderListener = Shizuku.OnBinderReceivedListener {
+        scope.launch {
+            if (ShizukuBackend.hasPermission()) {
+                engine.onInitialize()
+                reconcileSampler()
+                scheduleRestoreIfLocked()
+            }
+        }
+    }
 
     private val stateStore = object : Smart5gStateStore {
         override fun readLockUntilMs(): Long {
@@ -735,7 +745,13 @@ class Smart5gController(
 
     fun start() {
         stateStore.writeState(engine.netMode, engine.fivegLockUntilMs, engine.isHealing)
+        runCatching { Shizuku.addBinderReceivedListenerSticky(binderListener) }
         scope.launch {
+            // Wait up to 8s for ShizukuProvider to finish binding after process/service startup
+            repeat(32) {
+                if (ShizukuBackend.hasPermission()) return@repeat
+                delay(250L)
+            }
             engine.onInitialize()
             reconcileSampler()
             scheduleRestoreIfLocked()
@@ -856,6 +872,7 @@ class Smart5gController(
     }
 
     fun stop() {
+        runCatching { Shizuku.removeBinderReceivedListener(binderListener) }
         stopSampler()
         healJob?.cancel()
         healJob = null
