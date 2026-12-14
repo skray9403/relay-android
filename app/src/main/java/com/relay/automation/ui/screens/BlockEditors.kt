@@ -186,6 +186,11 @@ private fun humanizeOption(raw: String): String = when (raw.uppercase()) {
     "SORT_ASC" -> "Sort A–Z"
     "SORT_DESC" -> "Sort Z–A"
     "MOBILE_DATA" -> "Mobile data"
+    "REFRESH_DATA" -> "Refresh mobile data"
+    "NETWORK_4G" -> "Force 4G mode"
+    "NETWORK_5G" -> "Restore 5G mode"
+    "SMART_BOOST" -> "Smart Boost (4G↔5G)"
+    "WATCHDOG_5G_FIRST" -> "5G Watchdog (5G-first)"
     "BACK_GESTURE" -> "Back gesture"
     "TAKE_SCREENSHOT" -> "Take screenshot"
     "SPLIT_SCREEN" -> "Split screen"
@@ -581,51 +586,86 @@ fun TriggerEditorDialog(
                         var boostSec by remember(t.id) { mutableStateOf(t.boostWindowSeconds.toString()) }
                         var idleMbps by remember(t.id) { mutableStateOf(t.idleThresholdMbps.toString()) }
                         var idleSec by remember(t.id) { mutableStateOf(t.idleWindowSeconds.toString()) }
+                        var debounceMs by remember(t.id) { mutableStateOf(t.stallDebounceMs.toString()) }
+                        var recheckSec by remember(t.id) { mutableStateOf((t.healRecheckDelayMs / 1000L).toString()) }
                         var lockMin by remember(t.id) { mutableStateOf((t.healLockDurationMs / 60_000L).toString()) }
+                        var mask4g by remember(t.id) { mutableStateOf(t.mask4g) }
+                        var mask5g by remember(t.id) { mutableStateOf(t.mask5g) }
+
+                        OptionChipsRow(listOf("SMART_BOOST", "WATCHDOG_5G_FIRST"), t.mode) {
+                            current = t.copy(mode = it)
+                        }
+
+                        if (t.mode != "WATCHDOG_5G_FIRST") {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = boostMbps,
+                                    onValueChange = {
+                                        boostMbps = it
+                                        it.toDoubleOrNull()?.let { v -> current = t.copy(boostThresholdMbps = v) }
+                                    },
+                                    label = { Text("Boost Mbps") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedTextField(
+                                    value = boostSec,
+                                    onValueChange = {
+                                        boostSec = it
+                                        it.toIntOrNull()?.let { v -> current = t.copy(boostWindowSeconds = v.coerceIn(1, 300)) }
+                                    },
+                                    label = { Text("Boost window (s)") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = idleMbps,
+                                    onValueChange = {
+                                        idleMbps = it
+                                        it.toDoubleOrNull()?.let { v -> current = t.copy(idleThresholdMbps = v) }
+                                    },
+                                    label = { Text("Idle Mbps") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedTextField(
+                                    value = idleSec,
+                                    onValueChange = {
+                                        idleSec = it
+                                        it.toIntOrNull()?.let { v -> current = t.copy(idleWindowSeconds = v.coerceIn(1, 600)) }
+                                    },
+                                    label = { Text("Idle window (s)") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
-                                value = boostMbps,
+                                value = debounceMs,
                                 onValueChange = {
-                                    boostMbps = it
-                                    it.toDoubleOrNull()?.let { v -> current = t.copy(boostThresholdMbps = v) }
+                                    debounceMs = it
+                                    it.toLongOrNull()?.let { ms -> current = t.copy(stallDebounceMs = ms.coerceIn(500L, 30_000L)) }
                                 },
-                                label = { Text("Boost Mbps") },
+                                label = { Text("Stall debounce (ms)") },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
                             )
                             OutlinedTextField(
-                                value = boostSec,
+                                value = recheckSec,
                                 onValueChange = {
-                                    boostSec = it
-                                    it.toIntOrNull()?.let { v -> current = t.copy(boostWindowSeconds = v.coerceIn(1, 300)) }
+                                    recheckSec = it
+                                    it.toLongOrNull()?.let { s -> current = t.copy(healRecheckDelayMs = s.coerceIn(1L, 30L) * 1000L) }
                                 },
-                                label = { Text("Boost window (s)") },
+                                label = { Text("Heal recheck (s)") },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
                             )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = idleMbps,
-                                onValueChange = {
-                                    idleMbps = it
-                                    it.toDoubleOrNull()?.let { v -> current = t.copy(idleThresholdMbps = v) }
-                                },
-                                label = { Text("Idle Mbps") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            OutlinedTextField(
-                                value = idleSec,
-                                onValueChange = {
-                                    idleSec = it
-                                    it.toIntOrNull()?.let { v -> current = t.copy(idleWindowSeconds = v.coerceIn(1, 600)) }
-                                },
-                                label = { Text("Idle window (s)") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
+
                         OutlinedTextField(
                             value = lockMin,
                             onValueChange = {
@@ -634,12 +674,58 @@ fun TriggerEditorDialog(
                                     current = t.copy(healLockDurationMs = m.coerceIn(1L, 60L) * 60_000L)
                                 }
                             },
-                            label = { Text("Heal 4G lock duration (min)") },
+                            label = { Text("4G fallback duration (min)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        ToggleRow("Refresh mobile data on drop", t.refreshDataOnStall) {
+                            current = t.copy(refreshDataOnStall = it)
+                        }
+                        ToggleRow("Switch to 4G if still dropped", t.fallbackTo4gOnStall) {
+                            current = t.copy(fallbackTo4gOnStall = it)
+                        }
+                        if (t.mode == "WATCHDOG_5G_FIRST") {
+                            ToggleRow("Auto-restore 5G after 4G timer", t.autoRestore5gAfterLock) {
+                                current = t.copy(autoRestore5gAfterLock = it)
+                            }
+                        }
+                        ToggleRow("Pause during phone calls", t.pauseDuringCall) {
+                            current = t.copy(pauseDuringCall = it)
+                        }
+                        ToggleRow("Drop to 4G on Screen Off", t.dropTo4gOnScreenOff) {
+                            current = t.copy(dropTo4gOnScreenOff = it)
+                        }
+                        ToggleRow("Drop to 4G on Wi-Fi", t.dropTo4gOnWifi) {
+                            current = t.copy(dropTo4gOnWifi = it)
+                        }
+
+                        OutlinedTextField(
+                            value = mask4g,
+                            onValueChange = {
+                                mask4g = it
+                                current = t.copy(mask4g = it)
+                            },
+                            label = { Text("4G network mask") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = mask5g,
+                            onValueChange = {
+                                mask5g = it
+                                current = t.copy(mask5g = it)
+                            },
+                            label = { Text("5G network mask") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
                         Text(
-                            "Single-writer state machine via Shizuku cmd phone. Uses passive fiveg_lock_until timestamp with zero 5-min timers and stops sampler on Screen Off / Wi-Fi.",
+                            if (t.mode == "WATCHDOG_5G_FIRST") {
+                                "5G-first Watchdog via Shizuku cmd phone: stays on 5G, refreshes data on stall, falls back to 4G for the configured timer, and auto-restores 5G."
+                            } else {
+                                "Smart Boost via Shizuku cmd phone: stays on 4G when idle, boosts to 5G above threshold, and heals 5G stalls."
+                            },
                             style = MaterialTheme.typography.labelSmall
                         )
                     }
@@ -1098,7 +1184,7 @@ fun ActionEditorDialog(
                         OutlinedTextField(value = a.commandExpr, onValueChange = { current = a.copy(commandExpr = it) }, label = { Text("Shell Command") }, minLines = 2, modifier = Modifier.fillMaxWidth())
                     }
                     is ActionBlock.ShizukuToggleRadio -> {
-                        OptionChipsRow(listOf("MOBILE_DATA", "AIRPLANE", "NFC", "LOCATION", "HOTSPOT", "BACK_GESTURE"), a.target) { current = a.copy(target = it) }
+                        OptionChipsRow(listOf("MOBILE_DATA", "REFRESH_DATA", "NETWORK_4G", "NETWORK_5G", "AIRPLANE", "NFC", "LOCATION", "HOTSPOT", "BACK_GESTURE"), a.target) { current = a.copy(target = it) }
                         ToggleRow("Enable", a.enable) { current = a.copy(enable = it) }
                     }
                     is ActionBlock.TaskerPlugin -> {

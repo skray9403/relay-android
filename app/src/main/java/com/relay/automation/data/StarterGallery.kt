@@ -131,6 +131,26 @@ object StarterGallery {
             accentHex = 0xFF00695C,
             triggers = listOf(TriggerSpec.Smart5gBoost()),
             actions = emptyList()
+        ),
+        Workflow(
+            id = "tpl_5g_watchdog",
+            name = "5G Drop Watchdog (Auto-Heal + 4G 5m)",
+            description = "Stays on 5G, refreshes mobile data when internet stalls, switches to 4G for 5 minutes if still dropped, and auto-restores 5G. Pauses during calls and Wi-Fi.",
+            kind = WorkflowKind.RULE,
+            enabled = false,
+            accentHex = 0xFF00796B,
+            triggers = listOf(
+                TriggerSpec.Smart5gBoost(
+                    mode = "WATCHDOG_5G_FIRST",
+                    refreshDataOnStall = true,
+                    fallbackTo4gOnStall = true,
+                    autoRestore5gAfterLock = true,
+                    pauseDuringCall = true,
+                    dropTo4gOnScreenOff = false,
+                    dropTo4gOnWifi = true
+                )
+            ),
+            actions = emptyList()
         )
     )
 }

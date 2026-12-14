@@ -75,6 +75,9 @@ object ShizukuBackend {
     fun toggleRadio(target: String, enable: Boolean): String {
         val cmd = when (target.uppercase(Locale.US)) {
             "MOBILE_DATA" -> if (enable) "svc data enable" else "svc data disable"
+            "REFRESH_DATA" -> "cmd phone data disable && sleep 2 && cmd phone data enable"
+            "NETWORK_4G" -> "cmd phone set-allowed-network-types-for-users 01001111101111111111"
+            "NETWORK_5G" -> "cmd phone set-allowed-network-types-for-users 11001111101111111111"
             "AIRPLANE" -> if (enable) "cmd connectivity airplane-mode enable" else "cmd connectivity airplane-mode disable"
             "NFC" -> if (enable) "svc nfc enable" else "svc nfc disable"
             "LOCATION" -> if (enable) "settings put secure location_mode 3" else "settings put secure location_mode 0"

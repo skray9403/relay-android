@@ -8,6 +8,7 @@ import com.relay.automation.service.NetMode
 import com.relay.automation.service.RelayForegroundService
 import com.relay.automation.service.ShizukuModemWriter
 import com.relay.automation.service.Smart5gConfig
+import com.relay.automation.service.Smart5gMode
 import com.relay.automation.service.Smart5gStateEngine
 import com.relay.automation.service.Smart5gStateStore
 import com.relay.automation.service.ValidationMonitor
@@ -291,5 +292,74 @@ class Smart5gStateMachineTest {
         val encoded = json.encodeToString(wf)
         val decoded = json.decodeFromString<Workflow>(encoded)
         assertTrue(decoded.triggers.first() is TriggerSpec.Smart5gBoost)
+    }
+
+    @Test
+    fun watchdog5gFirstEnables5gHealsFallsBackTo4gAndAutoRestores5g() = runBlocking {
+        var now = 5_000_000L
+        val modem = FakeModemWriter()
+        val monitor = FakeValidationMonitor(validatedNow = false)
+        val store = FakeStateStore()
+        val engine = Smart5gStateEngine(
+            config = Smart5gConfig(
+                mode = Smart5gMode.WATCHDOG_5G_FIRST,
+                healLockDurationMs = 300_000L,
+                refreshDataOnStall = true,
+                fallbackTo4gOnStall = true,
+                autoRestore5gAfterLock = true,
+                dropTo4gOnScreenOff = false
+            ),
+            modemWriter = modem,
+            validationMonitor = monitor,
+            stateStore = store,
+            clockMs = { now },
+            delayFn = { ms -> now += ms }
+        )
+
+        assertFalse(engine.shouldRunSampler())
+        engine.onInitialize()
+        assertEquals(NetMode.FIVE_G_BOOST, engine.netMode)
+        assertTrue(monitor.registered)
+        assertEquals(listOf("ENABLE_5G:11001111101111111111"), modem.calls)
+
+        // Screen off should NOT drop to 4G when dropTo4gOnScreenOff = false
+        engine.onScreenChanged(false)
+        assertEquals(NetMode.FIVE_G_BOOST, engine.netMode)
+
+        // Confirmed stall -> cycles data -> still invalid -> falls back to 4G for 5 min
+        engine.onValidationStallConfirmed()
+        assertEquals(NetMode.FOUR_G_IDLE, engine.netMode)
+        assertEquals(now + 300_000L, engine.fivegLockUntilMs)
+        assertTrue(modem.calls.contains("CYCLE_DATA"))
+        assertTrue(modem.calls.contains("DROP_4G:01001111101111111111"))
+
+        // After 5 min lock expires -> auto-restores 5G
+        now += 300_000L
+        engine.onHealLockExpired()
+        assertEquals(NetMode.FIVE_G_BOOST, engine.netMode)
+        assertEquals(0L, engine.fivegLockUntilMs)
+    }
+
+    @Test
+    fun pauseDuringCallPreventsStallHeal() = runBlocking {
+        var inCall = true
+        val modem = FakeModemWriter()
+        val monitor = FakeValidationMonitor(validatedNow = false)
+        val store = FakeStateStore()
+        val engine = Smart5gStateEngine(
+            config = Smart5gConfig(mode = Smart5gMode.WATCHDOG_5G_FIRST, pauseDuringCall = true),
+            modemWriter = modem,
+            validationMonitor = monitor,
+            stateStore = store,
+            callStateProvider = { inCall }
+        )
+        inCall = false
+        engine.onInitialize()
+        assertEquals(NetMode.FIVE_G_BOOST, engine.netMode)
+
+        inCall = true
+        engine.onValidationStallConfirmed()
+        assertEquals(NetMode.FIVE_G_BOOST, engine.netMode)
+        assertFalse(modem.calls.contains("CYCLE_DATA"))
     }
 }

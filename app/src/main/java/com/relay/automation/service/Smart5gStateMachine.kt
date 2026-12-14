@@ -1,6 +1,7 @@
 package com.relay.automation.service
 
 import android.content.Context
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -31,7 +32,18 @@ enum class NetMode(val wireName: String) {
     FOUR_G_HEAL_LOCK("4G_HEAL_LOCK")
 }
 
+enum class Smart5gMode(val wireName: String) {
+    SMART_BOOST("SMART_BOOST"),
+    WATCHDOG_5G_FIRST("WATCHDOG_5G_FIRST");
+
+    companion object {
+        fun fromWire(value: String?): Smart5gMode =
+            if (value == WATCHDOG_5G_FIRST.wireName) WATCHDOG_5G_FIRST else SMART_BOOST
+    }
+}
+
 data class Smart5gConfig(
+    val mode: Smart5gMode = Smart5gMode.SMART_BOOST,
     val boostThresholdMbps: Double = 4.0,
     val boostWindowSeconds: Int = 5,
     val idleThresholdMbps: Double = 1.5,
@@ -39,6 +51,12 @@ data class Smart5gConfig(
     val stallDebounceMs: Long = 2500L,
     val healRecheckDelayMs: Long = 6000L,
     val healLockDurationMs: Long = 300_000L,
+    val refreshDataOnStall: Boolean = true,
+    val fallbackTo4gOnStall: Boolean = true,
+    val autoRestore5gAfterLock: Boolean = true,
+    val pauseDuringCall: Boolean = true,
+    val dropTo4gOnScreenOff: Boolean = true,
+    val dropTo4gOnWifi: Boolean = true,
     val mask4g: String = DEFAULT_4G_MASK,
     val mask5g: String = DEFAULT_5G_MASK
 ) {
@@ -47,6 +65,7 @@ data class Smart5gConfig(
         const val DEFAULT_5G_MASK = "11001111101111111111"
 
         fun fromTrigger(t: TriggerSpec.Smart5gBoost): Smart5gConfig = Smart5gConfig(
+            mode = Smart5gMode.fromWire(t.mode),
             boostThresholdMbps = t.boostThresholdMbps.coerceAtLeast(0.1),
             boostWindowSeconds = t.boostWindowSeconds.coerceIn(1, 300),
             idleThresholdMbps = t.idleThresholdMbps.coerceAtLeast(0.0),
@@ -54,6 +73,12 @@ data class Smart5gConfig(
             stallDebounceMs = t.stallDebounceMs.coerceIn(500L, 30_000L),
             healRecheckDelayMs = t.healRecheckDelayMs.coerceIn(1000L, 30_000L),
             healLockDurationMs = t.healLockDurationMs.coerceIn(10_000L, 3_600_000L),
+            refreshDataOnStall = t.refreshDataOnStall,
+            fallbackTo4gOnStall = t.fallbackTo4gOnStall,
+            autoRestore5gAfterLock = t.autoRestore5gAfterLock,
+            pauseDuringCall = t.pauseDuringCall,
+            dropTo4gOnScreenOff = t.dropTo4gOnScreenOff,
+            dropTo4gOnWifi = t.dropTo4gOnWifi,
             mask4g = t.mask4g.ifBlank { DEFAULT_4G_MASK },
             mask5g = t.mask5g.ifBlank { DEFAULT_5G_MASK }
         )
@@ -78,8 +103,12 @@ interface Smart5gStateStore {
     fun recordEvent(triggerSource: String, success: Boolean, summary: String)
 }
 
+fun interface CallStateProvider {
+    fun isCallActive(): Boolean
+}
+
 /**
- * Single-writer Shizuku shell adapter for `cmd phone` and `svc data`.
+ * Single-writer Shizuku shell adapter for `cmd phone`.
  * Dynamically resolves the active data SIM slot ID so dual-SIM / eSIM setups
  * always target the active data subscription.
  */
@@ -102,7 +131,7 @@ class ShizukuModemWriter : ModemWriter {
 
     override suspend fun cycleMobileData() {
         modemMutex.withLock {
-            ShizukuBackend.runPrivilegedShell("svc data disable && sleep 2 && svc data enable")
+            ShizukuBackend.runPrivilegedShell("cmd phone data disable && sleep 2 && cmd phone data enable")
         }
     }
 
@@ -246,7 +275,8 @@ class CellularValidationMonitor(
 
 /**
  * Unified single-writer 4G/5G throughput boost and stall-healing state machine.
- * Uses a passive `fiveg_lock_until` timestamp instead of any 5-minute delay timer.
+ * Supports both SMART_BOOST (4G idle -> 5G boost on traffic) and WATCHDOG_5G_FIRST
+ * (5G always-on -> data refresh / 4G fallback on drop -> auto-restore 5G after lock).
  */
 class Smart5gStateEngine(
     @Volatile var config: Smart5gConfig,
@@ -256,7 +286,8 @@ class Smart5gStateEngine(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val delayFn: suspend (Long) -> Unit = { delay(it) },
     initialScreenOn: Boolean = true,
-    initialWifiConnected: Boolean = false
+    initialWifiConnected: Boolean = false,
+    private val callStateProvider: CallStateProvider = CallStateProvider { false }
 ) {
     private val stateMutex = Mutex()
 
@@ -274,11 +305,82 @@ class Smart5gStateEngine(
     private var boostAboveSinceMs: Long? = null
     private var idleBelowSinceMs: Long? = null
 
-    fun shouldRunSampler(): Boolean = screenOn && !wifiConnected
+    fun shouldRunSampler(): Boolean =
+        config.mode == Smart5gMode.SMART_BOOST && screenOn && !wifiConnected
+
+    private fun environmentAllows5gLocked(): Boolean {
+        if (wifiConnected && config.dropTo4gOnWifi) return false
+        if (!screenOn && config.dropTo4gOnScreenOff) return false
+        return true
+    }
+
+    private fun isCallBlocked(): Boolean =
+        config.pauseDuringCall && runCatching { callStateProvider.isCallActive() }.getOrDefault(false)
+
+    suspend fun onInitialize() {
+        stateMutex.withLock {
+            if (config.mode != Smart5gMode.WATCHDOG_5G_FIRST) return
+            if (!environmentAllows5gLocked() || isHealing) return
+            val now = clockMs()
+            if (now < fivegLockUntilMs) return
+            if (isCallBlocked()) return
+
+            if (netMode != NetMode.FIVE_G_BOOST) {
+                val ok = runCatching { modemWriter.enable5g(config.mask5g) }.isSuccess
+                if (ok) {
+                    netMode = NetMode.FIVE_G_BOOST
+                    validationMonitor.register()
+                    stateStore.writeState(netMode, fivegLockUntilMs, isHealing)
+                    stateStore.recordEvent(
+                        "5G Watchdog Active",
+                        true,
+                        "WATCHDOG_5G_FIRST enabled 5G (${config.mask5g})"
+                    )
+                } else {
+                    stateStore.recordEvent(
+                        "5G Watchdog Active",
+                        false,
+                        "Failed to enable 5G via Shizuku cmd phone"
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun onHealLockExpired() {
+        stateMutex.withLock {
+            if (config.mode != Smart5gMode.WATCHDOG_5G_FIRST || !config.autoRestore5gAfterLock) return
+            if (!environmentAllows5gLocked() || isHealing) return
+            val now = clockMs()
+            if (now < fivegLockUntilMs) return
+            if (isCallBlocked()) return
+
+            fivegLockUntilMs = 0L
+            if (netMode != NetMode.FIVE_G_BOOST) {
+                val ok = runCatching { modemWriter.enable5g(config.mask5g) }.isSuccess
+                if (ok) {
+                    netMode = NetMode.FIVE_G_BOOST
+                    validationMonitor.register()
+                    stateStore.writeState(netMode, 0L, false)
+                    stateStore.recordEvent(
+                        "5G Watchdog Restored",
+                        true,
+                        "4G fallback lock expired; restored 5G (${config.mask5g})"
+                    )
+                } else {
+                    stateStore.recordEvent(
+                        "5G Watchdog Restored",
+                        false,
+                        "Failed to restore 5G after 4G lock via Shizuku cmd phone"
+                    )
+                }
+            }
+        }
+    }
 
     suspend fun onThroughputSample(mbps: Double) {
         stateMutex.withLock {
-            if (!screenOn || wifiConnected || isHealing) {
+            if (config.mode != Smart5gMode.SMART_BOOST || !screenOn || wifiConnected || isHealing) {
                 boostAboveSinceMs = null
                 idleBelowSinceMs = null
                 return
@@ -301,6 +403,14 @@ class Smart5gStateEngine(
                         val lockReady = now >= fivegLockUntilMs
                         if (sustainedMs >= config.boostWindowSeconds * 1000L && lockReady) {
                             boostAboveSinceMs = null
+                            if (isCallBlocked()) {
+                                stateStore.recordEvent(
+                                    "Smart 5G Boost",
+                                    true,
+                                    "Skipped 5G boost (active phone call)"
+                                )
+                                return
+                            }
                             val ok = runCatching { modemWriter.enable5g(config.mask5g) }.isSuccess
                             if (ok) {
                                 netMode = NetMode.FIVE_G_BOOST
@@ -335,6 +445,14 @@ class Smart5gStateEngine(
                         val sustainedMs = now - startedAt
                         if (sustainedMs >= config.idleWindowSeconds * 1000L) {
                             idleBelowSinceMs = null
+                            if (isCallBlocked()) {
+                                stateStore.recordEvent(
+                                    "Smart 5G Idle Drop",
+                                    true,
+                                    "Skipped 4G idle drop (active phone call)"
+                                )
+                                return
+                            }
                             validationMonitor.unregister()
                             val ok = runCatching { modemWriter.dropTo4g(config.mask4g) }.isSuccess
                             netMode = NetMode.FOUR_G_IDLE
@@ -364,13 +482,20 @@ class Smart5gStateEngine(
 
     /**
      * Triggered by CellularValidationMonitor after NET_CAPABILITY_VALIDATED drops
-     * true -> false for the 2.5s debounce window while in 5G_BOOST.
-     * Completes in <10s and exits immediately without any 5-minute blocking delay.
+     * true -> false for the debounce window while in 5G_BOOST.
      */
     suspend fun onValidationStallConfirmed() {
         val healStartMs: Long
         stateMutex.withLock {
-            if (netMode != NetMode.FIVE_G_BOOST || isHealing || !screenOn || wifiConnected) {
+            if (netMode != NetMode.FIVE_G_BOOST || isHealing || !environmentAllows5gLocked()) {
+                return
+            }
+            if (isCallBlocked()) {
+                stateStore.recordEvent(
+                    "5G Stall Skipped",
+                    true,
+                    "Skipped data refresh / 4G fallback during active phone call"
+                )
                 return
             }
             isHealing = true
@@ -381,18 +506,19 @@ class Smart5gStateEngine(
         }
 
         try {
-            runCatching { modemWriter.cycleMobileData() }
-            delayFn(config.healRecheckDelayMs)
+            if (config.refreshDataOnStall) {
+                runCatching { modemWriter.cycleMobileData() }
+                delayFn(config.healRecheckDelayMs)
+            }
 
             stateMutex.withLock {
-                // If screen turned off or Wi-Fi connected mid-heal, exit cleanly
-                if (!isHealing || netMode != NetMode.FIVE_G_BOOST || !screenOn || wifiConnected) {
+                if (!isHealing || netMode != NetMode.FIVE_G_BOOST || !environmentAllows5gLocked()) {
                     isHealing = false
                     stateStore.writeState(netMode, fivegLockUntilMs, false)
                     return
                 }
 
-                val revalidated = validationMonitor.isCellularValidatedNow()
+                val revalidated = config.refreshDataOnStall && validationMonitor.isCellularValidatedNow()
                 val elapsedMs = (clockMs() - healStartMs).coerceAtLeast(0L)
 
                 if (revalidated) {
@@ -401,10 +527,9 @@ class Smart5gStateEngine(
                     stateStore.recordEvent(
                         "5G Stall Healed",
                         true,
-                        "svc data cycle restored NET_CAPABILITY_VALIDATED in ${elapsedMs}ms; staying in 5G_BOOST"
+                        "Mobile data cycle restored NET_CAPABILITY_VALIDATED in ${elapsedMs}ms; staying in 5G"
                     )
-                } else {
-                    // Transition through 4G_HEAL_LOCK -> 4G_IDLE with passive fiveg_lock_until
+                } else if (config.fallbackTo4gOnStall) {
                     netMode = NetMode.FOUR_G_HEAL_LOCK
                     stateStore.writeState(netMode, fivegLockUntilMs, true)
 
@@ -419,7 +544,15 @@ class Smart5gStateEngine(
                     stateStore.recordEvent(
                         "5G Stall -> 4G Heal Lock",
                         dropOk,
-                        "Re-validation failed after ${elapsedMs}ms; switched to 4G (${config.mask4g}), boost gated for ${lockMin}m (fiveg_lock_until=$fivegLockUntilMs)"
+                        "Switched to 4G (${config.mask4g}) for ${lockMin}m (fiveg_lock_until=$fivegLockUntilMs)"
+                    )
+                } else {
+                    isHealing = false
+                    stateStore.writeState(NetMode.FIVE_G_BOOST, fivegLockUntilMs, false)
+                    stateStore.recordEvent(
+                        "5G Stall Data Refreshed",
+                        true,
+                        "Refreshed data after ${elapsedMs}ms (4G fallback disabled)"
                     )
                 }
             }
@@ -436,24 +569,38 @@ class Smart5gStateEngine(
 
     suspend fun onScreenChanged(isScreenOn: Boolean) {
         if (!isScreenOn) {
-            onDropToIdleForEnvironment(screenNowOn = false, wifiNowConnected = wifiConnected, reason = "Screen OFF")
+            if (config.dropTo4gOnScreenOff) {
+                onDropToIdleForEnvironment(screenNowOn = false, wifiNowConnected = wifiConnected, reason = "Screen OFF")
+            } else {
+                stateMutex.withLock { screenOn = false }
+            }
         } else {
             stateMutex.withLock {
                 screenOn = true
                 boostAboveSinceMs = null
                 idleBelowSinceMs = null
             }
+            if (config.mode == Smart5gMode.WATCHDOG_5G_FIRST) {
+                onInitialize()
+            }
         }
     }
 
     suspend fun onWifiChanged(isWifiConnected: Boolean) {
         if (isWifiConnected) {
-            onDropToIdleForEnvironment(screenNowOn = screenOn, wifiNowConnected = true, reason = "Wi-Fi Connected")
+            if (config.dropTo4gOnWifi) {
+                onDropToIdleForEnvironment(screenNowOn = screenOn, wifiNowConnected = true, reason = "Wi-Fi Connected")
+            } else {
+                stateMutex.withLock { wifiConnected = true }
+            }
         } else {
             stateMutex.withLock {
                 wifiConnected = false
                 boostAboveSinceMs = null
                 idleBelowSinceMs = null
+            }
+            if (config.mode == Smart5gMode.WATCHDOG_5G_FIRST) {
+                onInitialize()
             }
         }
     }
@@ -473,13 +620,15 @@ class Smart5gStateEngine(
             isHealing = false
             validationMonitor.unregister()
             if (was5g) {
-                runCatching { modemWriter.dropTo4g(config.mask4g) }
+                if (!isCallBlocked()) {
+                    runCatching { modemWriter.dropTo4g(config.mask4g) }
+                }
                 netMode = NetMode.FOUR_G_IDLE
                 stateStore.writeState(netMode, fivegLockUntilMs, false)
                 stateStore.recordEvent(
                     "Smart 5G Reset ($reason)",
                     true,
-                    "Stopped sampler, unregistered cellular monitor, dropped to 4G_IDLE"
+                    "Stopped monitor and dropped to 4G_IDLE"
                 )
             } else if (wasHealing) {
                 stateStore.writeState(netMode, fivegLockUntilMs, false)
@@ -501,7 +650,7 @@ class Smart5gStateEngine(
 
 /**
  * Foreground-service lifecycle controller that owns the TrafficStats sampler,
- * CellularValidationMonitor, and Smart5gStateEngine for an active Smart5gBoost rule.
+ * CellularValidationMonitor, restore timer, and Smart5gStateEngine for an active Smart5gBoost rule.
  */
 class Smart5gController(
     private val context: Context,
@@ -512,6 +661,7 @@ class Smart5gController(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var samplerJob: Job? = null
     private var healJob: Job? = null
+    private var restoreJob: Job? = null
 
     private val stateStore = object : Smart5gStateStore {
         override fun readLockUntilMs(): Long {
@@ -541,6 +691,12 @@ class Smart5gController(
 
     private val modemWriter: ShizukuModemWriter = ShizukuModemWriter()
 
+    private val callStateProvider: CallStateProvider = CallStateProvider {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val mode = am?.mode ?: AudioManager.MODE_NORMAL
+        mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION
+    }
+
     private val validationMonitor: CellularValidationMonitor = CellularValidationMonitor(
         context = context,
         scope = scope,
@@ -554,20 +710,30 @@ class Smart5gController(
         validationMonitor = validationMonitor,
         stateStore = stateStore,
         initialScreenOn = isScreenInteractive(),
-        initialWifiConnected = isWifiCurrentlyConnected()
+        initialWifiConnected = isWifiCurrentlyConnected(),
+        callStateProvider = callStateProvider
     )
 
     fun start() {
         stateStore.writeState(engine.netMode, engine.fivegLockUntilMs, engine.isHealing)
-        reconcileSampler()
+        scope.launch {
+            engine.onInitialize()
+            reconcileSampler()
+            scheduleRestoreIfLocked()
+        }
     }
 
     fun updateConfig(newConfig: Smart5gConfig) {
         engine.config = newConfig
+        scope.launch {
+            engine.onInitialize()
+            reconcileSampler()
+            scheduleRestoreIfLocked()
+        }
     }
 
     fun onScreenEvent(isScreenOn: Boolean) {
-        if (!isScreenOn) {
+        if (!isScreenOn && engine.config.dropTo4gOnScreenOff) {
             stopSampler()
             healJob?.cancel()
             healJob = null
@@ -575,11 +741,12 @@ class Smart5gController(
         scope.launch {
             engine.onScreenChanged(isScreenOn)
             reconcileSampler()
+            scheduleRestoreIfLocked()
         }
     }
 
     fun onWifiStateChanged(connected: Boolean) {
-        if (connected) {
+        if (connected && engine.config.dropTo4gOnWifi) {
             stopSampler()
             healJob?.cancel()
             healJob = null
@@ -587,6 +754,7 @@ class Smart5gController(
         scope.launch {
             engine.onWifiChanged(connected)
             reconcileSampler()
+            scheduleRestoreIfLocked()
         }
     }
 
@@ -594,6 +762,23 @@ class Smart5gController(
         if (healJob?.isActive == true) return
         healJob = scope.launch {
             engine.onValidationStallConfirmed()
+            scheduleRestoreIfLocked()
+        }
+    }
+
+    @Synchronized
+    private fun scheduleRestoreIfLocked() {
+        restoreJob?.cancel()
+        restoreJob = null
+        if (engine.config.mode != Smart5gMode.WATCHDOG_5G_FIRST || !engine.config.autoRestore5gAfterLock) {
+            return
+        }
+        val remainingMs = engine.fivegLockUntilMs - System.currentTimeMillis()
+        if (remainingMs > 0L) {
+            restoreJob = scope.launch {
+                delay(remainingMs + 250L)
+                engine.onHealLockExpired()
+            }
         }
     }
 
@@ -627,7 +812,6 @@ class Smart5gController(
             prevBytes = nowBytes
             prevTimeMs = nowMs
 
-            // Mbps = (bytes * 8 bits/byte) / (elapsedMs / 1000 s) / 1_000_000 = (deltaBytes * 8.0) / (elapsedMs * 1000.0)
             val mbps = (deltaBytes * 8.0) / (elapsedMs * 1000.0)
             engine.onThroughputSample(mbps)
         }
@@ -656,6 +840,8 @@ class Smart5gController(
         stopSampler()
         healJob?.cancel()
         healJob = null
+        restoreJob?.cancel()
+        restoreJob = null
         validationMonitor.unregister()
         scope.launch {
             runCatching { engine.shutdown() }

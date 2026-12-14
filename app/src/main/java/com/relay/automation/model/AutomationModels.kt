@@ -237,6 +237,7 @@ sealed class TriggerSpec {
     @Serializable @SerialName("smart_5g_boost")
     data class Smart5gBoost(
         override val id: String = UUID.randomUUID().toString(),
+        val mode: String = "SMART_BOOST",
         val boostThresholdMbps: Double = 4.0,
         val boostWindowSeconds: Int = 5,
         val idleThresholdMbps: Double = 1.5,
@@ -244,11 +245,20 @@ sealed class TriggerSpec {
         val stallDebounceMs: Long = 2500L,
         val healRecheckDelayMs: Long = 6000L,
         val healLockDurationMs: Long = 300_000L,
+        val refreshDataOnStall: Boolean = true,
+        val fallbackTo4gOnStall: Boolean = true,
+        val autoRestore5gAfterLock: Boolean = true,
+        val pauseDuringCall: Boolean = true,
+        val dropTo4gOnScreenOff: Boolean = true,
+        val dropTo4gOnWifi: Boolean = true,
         val mask4g: String = "01001111101111111111",
         val mask5g: String = "11001111101111111111"
     ) : TriggerSpec() {
-        override val summary get() =
+        override val summary get() = if (mode == "WATCHDOG_5G_FIRST") {
+            "5G Drop Watchdog (Heal + ${healLockDurationMs / 60_000L}m 4G Fallback)"
+        } else {
             "Smart 5G Boost (>${boostThresholdMbps} Mbps / <${idleThresholdMbps} Mbps + Stall Heal)"
+        }
     }
 }
 
