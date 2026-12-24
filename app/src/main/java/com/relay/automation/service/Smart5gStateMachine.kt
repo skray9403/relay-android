@@ -344,6 +344,7 @@ class Smart5gStateEngine(
     private var idleBelowSinceMs: Long? = null
     private var last5gEnabledAtMs: Long = 0L
     private var silentStallStreak: Int = 0
+    private var smartBoostInitialized: Boolean = false
 
     fun shouldRunSampler(): Boolean =
         config.mode == Smart5gMode.SMART_BOOST && screenOn && !wifiConnected
@@ -372,6 +373,27 @@ class Smart5gStateEngine(
 
     suspend fun onInitialize() {
         stateMutex.withLock {
+            if (config.mode == Smart5gMode.SMART_BOOST) {
+                if (smartBoostInitialized || isHealing || netMode != NetMode.FOUR_G_IDLE) return
+                if (isCallBlocked()) return
+                val res = runCatching { modemWriter.dropTo4g(config.mask4g) }
+                if (res.isSuccess) {
+                    smartBoostInitialized = true
+                    stateStore.writeState(NetMode.FOUR_G_IDLE, fivegLockUntilMs, false)
+                    stateStore.recordEvent(
+                        "Smart 5G Boost Active",
+                        true,
+                        "SMART_BOOST set modem to 4G idle (${config.mask4g})"
+                    )
+                } else {
+                    stateStore.recordEvent(
+                        "Smart 5G Boost Active",
+                        false,
+                        "Failed to set 4G idle on startup: ${res.exceptionOrNull()?.message ?: "unknown error"}"
+                    )
+                }
+                return
+            }
             if (config.mode != Smart5gMode.WATCHDOG_5G_FIRST) return
             if (!environmentAllows5gLocked() || isHealing) return
             val now = clockMs()

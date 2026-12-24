@@ -441,4 +441,22 @@ class Smart5gStateMachineTest {
         assertEquals(NetMode.FIVE_G_BOOST, engine.netMode)
         assertFalse(modem.calls.contains("CYCLE_DATA"))
     }
+
+    @Test
+    fun smartBoostEnforces4gOnInitializeOnce() = runBlocking {
+        val modem = FakeModemWriter()
+        val monitor = FakeValidationMonitor()
+        val store = FakeStateStore()
+        val engine = Smart5gStateEngine(
+            config = Smart5gConfig(mode = Smart5gMode.SMART_BOOST),
+            modemWriter = modem,
+            validationMonitor = monitor,
+            stateStore = store
+        )
+
+        engine.onInitialize()
+        engine.onInitialize() // idempotent on second call
+        assertEquals(NetMode.FOUR_G_IDLE, engine.netMode)
+        assertEquals(listOf("DROP_4G:${Smart5gConfig.DEFAULT_4G_MASK}"), modem.calls)
+    }
 }
