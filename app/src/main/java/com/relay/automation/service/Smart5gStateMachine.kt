@@ -11,7 +11,6 @@ import android.os.PowerManager
 import android.telephony.SubscriptionManager
 import com.relay.automation.RelayApplication
 import com.relay.automation.backend.ShizukuBackend
-import rikka.shizuku.Shizuku
 import com.relay.automation.model.ExecutionLog
 import com.relay.automation.model.TriggerSpec
 import com.relay.automation.model.Workflow
@@ -25,6 +24,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import rikka.shizuku.Shizuku
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
 
 enum class NetMode(val wireName: String) {
@@ -45,12 +47,12 @@ enum class Smart5gMode(val wireName: String) {
 
 data class Smart5gConfig(
     val mode: Smart5gMode = Smart5gMode.SMART_BOOST,
-    val boostThresholdMbps: Double = 4.0,
-    val boostWindowSeconds: Int = 5,
+    val boostThresholdMbps: Double = 8.0,
+    val boostWindowSeconds: Int = 8,
     val idleThresholdMbps: Double = 1.5,
-    val idleWindowSeconds: Int = 15,
-    val stallDebounceMs: Long = 2500L,
-    val healRecheckDelayMs: Long = 6000L,
+    val idleWindowSeconds: Int = 90,
+    val stallDebounceMs: Long = 7000L,
+    val healRecheckDelayMs: Long = 20_000L,
     val healLockDurationMs: Long = 300_000L,
     val refreshDataOnStall: Boolean = true,
     val fallbackTo4gOnStall: Boolean = true,
@@ -64,6 +66,11 @@ data class Smart5gConfig(
     companion object {
         const val DEFAULT_4G_MASK = "01001111101111111111"
         const val DEFAULT_5G_MASK = "11001111101111111111"
+        const val POST_SWITCH_GRACE_MS = 20_000L
+        const val HEALTHY_RESET_MS = 600_000L
+        const val RECHECK_POLL_INTERVAL_MS = 1500L
+        const val MAX_BACKOFF_LOCK_MS = 1_800_000L
+        const val SILENT_STALL_STREAK_THRESHOLD = 4
 
         fun fromTrigger(t: TriggerSpec.Smart5gBoost): Smart5gConfig = Smart5gConfig(
             mode = Smart5gMode.fromWire(t.mode),
@@ -72,7 +79,7 @@ data class Smart5gConfig(
             idleThresholdMbps = t.idleThresholdMbps.coerceAtLeast(0.0),
             idleWindowSeconds = t.idleWindowSeconds.coerceIn(1, 600),
             stallDebounceMs = t.stallDebounceMs.coerceIn(500L, 30_000L),
-            healRecheckDelayMs = t.healRecheckDelayMs.coerceIn(1000L, 30_000L),
+            healRecheckDelayMs = t.healRecheckDelayMs.coerceIn(1000L, 45_000L),
             healLockDurationMs = t.healLockDurationMs.coerceIn(10_000L, 3_600_000L),
             refreshDataOnStall = t.refreshDataOnStall,
             fallbackTo4gOnStall = t.fallbackTo4gOnStall,
@@ -106,6 +113,10 @@ interface Smart5gStateStore {
 
 fun interface CallStateProvider {
     fun isCallActive(): Boolean
+}
+
+fun interface ConnectivityProbe {
+    suspend fun isInternetReachable(): Boolean
 }
 
 /**
@@ -173,6 +184,7 @@ class CellularValidationMonitor(
     context: Context,
     private val scope: CoroutineScope,
     private val debounceMs: () -> Long,
+    private val graceMs: () -> Long = { Smart5gConfig.POST_SWITCH_GRACE_MS },
     private val onStallConfirmed: () -> Unit
 ) : ValidationMonitor {
     private val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -181,6 +193,8 @@ class CellularValidationMonitor(
     @Volatile private var activeCellularNetwork: Network? = null
     @Volatile private var lastValidated: Boolean? = null
     private var debounceJob: Job? = null
+
+    fun getActiveCellularNetwork(): Network? = activeCellularNetwork
 
     @Synchronized
     override fun register() {
@@ -217,7 +231,7 @@ class CellularValidationMonitor(
                     val wasValidated = lastValidated == true
                     lastValidated = false
                     if (wasValidated) {
-                        scheduleStallDebounce()
+                        scheduleStallDebounce(debounceMs())
                     }
                 }
             }
@@ -227,7 +241,7 @@ class CellularValidationMonitor(
                     activeCellularNetwork = null
                 }
                 lastValidated = false
-                scheduleStallDebounce()
+                scheduleStallDebounce(debounceMs())
             }
         }
 
@@ -236,14 +250,14 @@ class CellularValidationMonitor(
         callback = cb
         runCatching { cm.registerNetworkCallback(request, cb) }
         if (!currentlyValidated) {
-            scheduleStallDebounce()
+            // Respect post-switch grace window on initial registration right after enabling 5G
+            scheduleStallDebounce(maxOf(debounceMs(), graceMs()))
         }
     }
 
     @Synchronized
-    private fun scheduleStallDebounce() {
+    private fun scheduleStallDebounce(waitMs: Long) {
         if (callback == null || debounceJob?.isActive == true) return
-        val waitMs = debounceMs()
         debounceJob = scope.launch {
             delay(waitMs)
             if (callback == null) return@launch
@@ -296,7 +310,7 @@ class CellularValidationMonitor(
 /**
  * Unified single-writer 4G/5G throughput boost and stall-healing state machine.
  * Supports both SMART_BOOST (4G idle -> 5G boost on traffic) and WATCHDOG_5G_FIRST
- * (5G always-on -> data refresh / 4G fallback on drop -> auto-restore 5G after lock).
+ * (5G always-on -> data refresh / 4G fallback with exponential backoff -> auto-restore 5G).
  */
 class Smart5gStateEngine(
     @Volatile var config: Smart5gConfig,
@@ -307,7 +321,9 @@ class Smart5gStateEngine(
     private val delayFn: suspend (Long) -> Unit = { delay(it) },
     initialScreenOn: Boolean = true,
     initialWifiConnected: Boolean = false,
-    private val callStateProvider: CallStateProvider = CallStateProvider { false }
+    private val callStateProvider: CallStateProvider = CallStateProvider { false },
+    private val connectivityProbe: ConnectivityProbe = ConnectivityProbe { false },
+    private val postSwitchGraceMs: Long = Smart5gConfig.POST_SWITCH_GRACE_MS
 ) {
     private val stateMutex = Mutex()
 
@@ -321,12 +337,19 @@ class Smart5gStateEngine(
         private set
     @Volatile var wifiConnected: Boolean = initialWifiConnected
         private set
+    @Volatile var consecutiveStalls: Int = 0
+        private set
 
     private var boostAboveSinceMs: Long? = null
     private var idleBelowSinceMs: Long? = null
+    private var last5gEnabledAtMs: Long = 0L
+    private var silentStallStreak: Int = 0
 
     fun shouldRunSampler(): Boolean =
         config.mode == Smart5gMode.SMART_BOOST && screenOn && !wifiConnected
+
+    fun shouldRunSilentMonitor(): Boolean =
+        config.mode == Smart5gMode.WATCHDOG_5G_FIRST && screenOn && !wifiConnected
 
     private fun environmentAllows5gLocked(): Boolean {
         if (wifiConnected && config.dropTo4gOnWifi) return false
@@ -336,6 +359,16 @@ class Smart5gStateEngine(
 
     private fun isCallBlocked(): Boolean =
         config.pauseDuringCall && runCatching { callStateProvider.isCallActive() }.getOrDefault(false)
+
+    private fun computeBackoffLockMs(baseLockMs: Long, streak: Int): Long {
+        val multiplier = when {
+            streak <= 1 -> 1L
+            streak == 2 -> 3L
+            else -> 6L
+        }
+        val cap = maxOf(baseLockMs, Smart5gConfig.MAX_BACKOFF_LOCK_MS)
+        return (baseLockMs * multiplier).coerceAtMost(cap)
+    }
 
     suspend fun onInitialize() {
         stateMutex.withLock {
@@ -349,6 +382,8 @@ class Smart5gStateEngine(
                 val res = runCatching { modemWriter.enable5g(config.mask5g) }
                 if (res.isSuccess) {
                     netMode = NetMode.FIVE_G_BOOST
+                    last5gEnabledAtMs = now
+                    silentStallStreak = 0
                     validationMonitor.register()
                     stateStore.writeState(netMode, fivegLockUntilMs, isHealing)
                     stateStore.recordEvent(
@@ -380,6 +415,8 @@ class Smart5gStateEngine(
                 val res = runCatching { modemWriter.enable5g(config.mask5g) }
                 if (res.isSuccess) {
                     netMode = NetMode.FIVE_G_BOOST
+                    last5gEnabledAtMs = now
+                    silentStallStreak = 0
                     validationMonitor.register()
                     stateStore.writeState(netMode, 0L, false)
                     stateStore.recordEvent(
@@ -434,6 +471,8 @@ class Smart5gStateEngine(
                             val ok = runCatching { modemWriter.enable5g(config.mask5g) }.isSuccess
                             if (ok) {
                                 netMode = NetMode.FIVE_G_BOOST
+                                last5gEnabledAtMs = now
+                                silentStallStreak = 0
                                 validationMonitor.register()
                                 stateStore.writeState(netMode, fivegLockUntilMs, isHealing)
                                 stateStore.recordEvent(
@@ -476,6 +515,7 @@ class Smart5gStateEngine(
                             validationMonitor.unregister()
                             val ok = runCatching { modemWriter.dropTo4g(config.mask4g) }.isSuccess
                             netMode = NetMode.FOUR_G_IDLE
+                            silentStallStreak = 0
                             stateStore.writeState(netMode, fivegLockUntilMs, isHealing)
                             stateStore.recordEvent(
                                 "Smart 5G Idle Drop",
@@ -501,13 +541,57 @@ class Smart5gStateEngine(
     }
 
     /**
-     * Triggered by CellularValidationMonitor after NET_CAPABILITY_VALIDATED drops
-     * true -> false for the debounce window while in 5G_BOOST.
+     * Detects silent 5G dead-air blackholes (TX packets sent, 0 RX bytes received)
+     * while the screen is on and Android still wrongly reports NET_CAPABILITY_VALIDATED.
      */
-    suspend fun onValidationStallConfirmed() {
+    suspend fun onSilentTrafficSample(deltaTxBytes: Long, deltaRxBytes: Long) {
+        val shouldProbe = stateMutex.withLock {
+            if (netMode != NetMode.FIVE_G_BOOST || !screenOn || wifiConnected || isHealing || isCallBlocked()) {
+                silentStallStreak = 0
+                return
+            }
+            val now = clockMs()
+            if (postSwitchGraceMs > 0L && last5gEnabledAtMs > 0L && (now - last5gEnabledAtMs) < postSwitchGraceMs) {
+                silentStallStreak = 0
+                return
+            }
+            if (deltaRxBytes > 0L) {
+                silentStallStreak = 0
+                return
+            }
+            if (deltaTxBytes >= 1024L && deltaRxBytes == 0L) {
+                silentStallStreak++
+                if (silentStallStreak >= Smart5gConfig.SILENT_STALL_STREAK_THRESHOLD) {
+                    silentStallStreak = 0
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        }
+
+        if (shouldProbe) {
+            val reachable = runCatching { connectivityProbe.isInternetReachable() }.getOrDefault(true)
+            if (!reachable) {
+                onValidationStallConfirmed(bypassGrace = true)
+            }
+        }
+    }
+
+    /**
+     * Triggered by CellularValidationMonitor after NET_CAPABILITY_VALIDATED drops
+     * true -> false for the debounce window while in 5G_BOOST, or by silent-stall probe.
+     */
+    suspend fun onValidationStallConfirmed(bypassGrace: Boolean = false) {
         val healStartMs: Long
         stateMutex.withLock {
             if (netMode != NetMode.FIVE_G_BOOST || isHealing || !environmentAllows5gLocked()) {
+                return
+            }
+            val now = clockMs()
+            if (!bypassGrace && postSwitchGraceMs > 0L && last5gEnabledAtMs > 0L && (now - last5gEnabledAtMs) < postSwitchGraceMs) {
                 return
             }
             if (isCallBlocked()) {
@@ -518,17 +602,43 @@ class Smart5gStateEngine(
                 )
                 return
             }
+            // If 5G stayed healthy for 10+ minutes before this drop, reset backoff streak
+            if (last5gEnabledAtMs > 0L && (now - last5gEnabledAtMs) >= Smart5gConfig.HEALTHY_RESET_MS) {
+                consecutiveStalls = 0
+            }
             isHealing = true
             boostAboveSinceMs = null
             idleBelowSinceMs = null
-            healStartMs = clockMs()
+            silentStallStreak = 0
+            healStartMs = now
             stateStore.writeState(netMode, fivegLockUntilMs, true)
         }
 
         try {
+            var revalidated = false
             if (config.refreshDataOnStall) {
                 runCatching { modemWriter.cycleMobileData() }
-                delayFn(config.healRecheckDelayMs)
+
+                // Condition-based wait up to healRecheckDelayMs, returning early once connectivity recovers
+                val maxWait = config.healRecheckDelayMs
+                val initialSettle = minOf(3000L, maxWait)
+                delayFn(initialSettle)
+                var waited = initialSettle
+
+                while (true) {
+                    if (!isHealing || netMode != NetMode.FIVE_G_BOOST) break
+                    val okNow = validationMonitor.isCellularValidatedNow() ||
+                        runCatching { connectivityProbe.isInternetReachable() }.getOrDefault(false)
+                    if (okNow) {
+                        revalidated = true
+                        break
+                    }
+                    val remaining = maxWait - waited
+                    if (remaining <= 0L) break
+                    val step = minOf(Smart5gConfig.RECHECK_POLL_INTERVAL_MS, remaining)
+                    delayFn(step)
+                    waited += step
+                }
             }
 
             stateMutex.withLock {
@@ -538,16 +648,17 @@ class Smart5gStateEngine(
                     return
                 }
 
-                val revalidated = config.refreshDataOnStall && validationMonitor.isCellularValidatedNow()
                 val elapsedMs = (clockMs() - healStartMs).coerceAtLeast(0L)
 
                 if (revalidated) {
                     isHealing = false
+                    last5gEnabledAtMs = clockMs()
+                    silentStallStreak = 0
                     stateStore.writeState(NetMode.FIVE_G_BOOST, fivegLockUntilMs, false)
                     stateStore.recordEvent(
                         "5G Stall Healed",
                         true,
-                        "Mobile data cycle restored NET_CAPABILITY_VALIDATED in ${elapsedMs}ms; staying in 5G"
+                        "Mobile data cycle restored connectivity in ${elapsedMs}ms; staying in 5G"
                     )
                 } else if (config.fallbackTo4gOnStall) {
                     netMode = NetMode.FOUR_G_HEAL_LOCK
@@ -555,19 +666,23 @@ class Smart5gStateEngine(
 
                     validationMonitor.unregister()
                     val dropOk = runCatching { modemWriter.dropTo4g(config.mask4g) }.isSuccess
-                    fivegLockUntilMs = clockMs() + config.healLockDurationMs
+                    consecutiveStalls++
+                    val lockMs = computeBackoffLockMs(config.healLockDurationMs, consecutiveStalls)
+                    fivegLockUntilMs = clockMs() + lockMs
                     isHealing = false
                     netMode = NetMode.FOUR_G_IDLE
+                    silentStallStreak = 0
                     stateStore.writeState(netMode, fivegLockUntilMs, false)
 
-                    val lockMin = config.healLockDurationMs / 60_000L
+                    val lockMin = lockMs / 60_000L
                     stateStore.recordEvent(
                         "5G Stall -> 4G Heal Lock",
                         dropOk,
-                        "Switched to 4G (${config.mask4g}) for ${lockMin}m (fiveg_lock_until=$fivegLockUntilMs)"
+                        "Switched to 4G (${config.mask4g}) for ${lockMin}m (streak #$consecutiveStalls, fiveg_lock_until=$fivegLockUntilMs)"
                     )
                 } else {
                     isHealing = false
+                    last5gEnabledAtMs = clockMs()
                     stateStore.writeState(NetMode.FIVE_G_BOOST, fivegLockUntilMs, false)
                     stateStore.recordEvent(
                         "5G Stall Data Refreshed",
@@ -592,13 +707,17 @@ class Smart5gStateEngine(
             if (config.dropTo4gOnScreenOff) {
                 onDropToIdleForEnvironment(screenNowOn = false, wifiNowConnected = wifiConnected, reason = "Screen OFF")
             } else {
-                stateMutex.withLock { screenOn = false }
+                stateMutex.withLock {
+                    screenOn = false
+                    silentStallStreak = 0
+                }
             }
         } else {
             stateMutex.withLock {
                 screenOn = true
                 boostAboveSinceMs = null
                 idleBelowSinceMs = null
+                silentStallStreak = 0
             }
             if (config.mode == Smart5gMode.WATCHDOG_5G_FIRST) {
                 onInitialize()
@@ -611,13 +730,18 @@ class Smart5gStateEngine(
             if (config.dropTo4gOnWifi) {
                 onDropToIdleForEnvironment(screenNowOn = screenOn, wifiNowConnected = true, reason = "Wi-Fi Connected")
             } else {
-                stateMutex.withLock { wifiConnected = true }
+                stateMutex.withLock {
+                    wifiConnected = true
+                    silentStallStreak = 0
+                }
             }
         } else {
             stateMutex.withLock {
                 wifiConnected = false
                 boostAboveSinceMs = null
                 idleBelowSinceMs = null
+                silentStallStreak = 0
+                consecutiveStalls = 0
             }
             if (config.mode == Smart5gMode.WATCHDOG_5G_FIRST) {
                 onInitialize()
@@ -635,6 +759,7 @@ class Smart5gStateEngine(
             wifiConnected = wifiNowConnected
             boostAboveSinceMs = null
             idleBelowSinceMs = null
+            silentStallStreak = 0
             val was5g = netMode != NetMode.FOUR_G_IDLE
             val wasHealing = isHealing
             isHealing = false
@@ -660,6 +785,7 @@ class Smart5gStateEngine(
         stateMutex.withLock {
             boostAboveSinceMs = null
             idleBelowSinceMs = null
+            silentStallStreak = 0
             isHealing = false
             validationMonitor.unregister()
             netMode = NetMode.FOUR_G_IDLE
@@ -730,8 +856,28 @@ class Smart5gController(
         context = context,
         scope = scope,
         debounceMs = { engine.config.stallDebounceMs },
+        graceMs = { Smart5gConfig.POST_SWITCH_GRACE_MS },
         onStallConfirmed = { triggerHeal() }
     )
+
+    private val connectivityProbe: ConnectivityProbe = ConnectivityProbe {
+        runCatching {
+            val url = URL("http://connectivitycheck.gstatic.com/generate_204")
+            val net = validationMonitor.getActiveCellularNetwork()
+            val conn = (net?.openConnection(url) ?: url.openConnection()) as HttpURLConnection
+            try {
+                conn.connectTimeout = 2500
+                conn.readTimeout = 2500
+                conn.instanceFollowRedirects = false
+                conn.useCaches = false
+                conn.requestMethod = "HEAD"
+                val code = conn.responseCode
+                code == 204 || code in 200..299
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrDefault(false)
+    }
 
     private val engine: Smart5gStateEngine = Smart5gStateEngine(
         config = initialConfig,
@@ -740,14 +886,14 @@ class Smart5gController(
         stateStore = stateStore,
         initialScreenOn = isScreenInteractive(),
         initialWifiConnected = isWifiCurrentlyConnected(),
-        callStateProvider = callStateProvider
+        callStateProvider = callStateProvider,
+        connectivityProbe = connectivityProbe
     )
 
     fun start() {
         stateStore.writeState(engine.netMode, engine.fivegLockUntilMs, engine.isHealing)
         runCatching { Shizuku.addBinderReceivedListenerSticky(binderListener) }
         scope.launch {
-            // Wait up to 8s for ShizukuProvider to finish binding after process/service startup
             repeat(32) {
                 if (ShizukuBackend.hasPermission()) return@repeat
                 delay(250L)
@@ -768,10 +914,12 @@ class Smart5gController(
     }
 
     fun onScreenEvent(isScreenOn: Boolean) {
-        if (!isScreenOn && engine.config.dropTo4gOnScreenOff) {
+        if (!isScreenOn) {
             stopSampler()
-            healJob?.cancel()
-            healJob = null
+            if (engine.config.dropTo4gOnScreenOff) {
+                healJob?.cancel()
+                healJob = null
+            }
         }
         scope.launch {
             engine.onScreenChanged(isScreenOn)
@@ -781,10 +929,12 @@ class Smart5gController(
     }
 
     fun onWifiStateChanged(connected: Boolean) {
-        if (connected && engine.config.dropTo4gOnWifi) {
+        if (connected) {
             stopSampler()
-            healJob?.cancel()
-            healJob = null
+            if (engine.config.dropTo4gOnWifi) {
+                healJob?.cancel()
+                healJob = null
+            }
         }
         scope.launch {
             engine.onWifiChanged(connected)
@@ -819,7 +969,7 @@ class Smart5gController(
 
     @Synchronized
     private fun reconcileSampler() {
-        if (engine.shouldRunSampler()) {
+        if (engine.shouldRunSampler() || engine.shouldRunSilentMonitor()) {
             if (samplerJob?.isActive != true) {
                 samplerJob = scope.launch { runTrafficSamplerLoop() }
             }
@@ -835,28 +985,54 @@ class Smart5gController(
     }
 
     private suspend fun runTrafficSamplerLoop() {
-        var prevBytes = readMobileTotalBytes()
+        var prevRx = readMobileRxBytes()
+        var prevTx = readMobileTxBytes()
         var prevTimeMs = System.currentTimeMillis()
-        while (scope.isActive && engine.shouldRunSampler()) {
-            delay(1000L)
-            if (!engine.shouldRunSampler()) break
+        var silentAccumTx = 0L
+        var silentAccumRx = 0L
+        var silentTick = 0
+
+        while (scope.isActive && (engine.shouldRunSampler() || engine.shouldRunSilentMonitor())) {
+            val isBoostMode = engine.shouldRunSampler()
+            delay(if (isBoostMode) 1000L else 2000L)
+            if (!engine.shouldRunSampler() && !engine.shouldRunSilentMonitor()) break
+
             val nowMs = System.currentTimeMillis()
-            val nowBytes = readMobileTotalBytes()
+            val nowRx = readMobileRxBytes()
+            val nowTx = readMobileTxBytes()
             val elapsedMs = (nowMs - prevTimeMs).coerceAtLeast(1L)
-            val deltaBytes = if (prevBytes >= 0L && nowBytes >= prevBytes) nowBytes - prevBytes else 0L
-            prevBytes = nowBytes
+            val deltaRx = if (prevRx >= 0L && nowRx >= prevRx) nowRx - prevRx else 0L
+            val deltaTx = if (prevTx >= 0L && nowTx >= prevTx) nowTx - prevTx else 0L
+            prevRx = nowRx
+            prevTx = nowTx
             prevTimeMs = nowMs
 
-            val mbps = (deltaBytes * 8.0) / (elapsedMs * 1000.0)
-            engine.onThroughputSample(mbps)
+            if (isBoostMode) {
+                val mbps = ((deltaRx + deltaTx) * 8.0) / (elapsedMs * 1000.0)
+                engine.onThroughputSample(mbps)
+                silentAccumTx += deltaTx
+                silentAccumRx += deltaRx
+                silentTick++
+                if (silentTick >= 2) {
+                    engine.onSilentTrafficSample(silentAccumTx, silentAccumRx)
+                    silentAccumTx = 0L
+                    silentAccumRx = 0L
+                    silentTick = 0
+                }
+            } else {
+                engine.onSilentTrafficSample(deltaTx, deltaRx)
+            }
         }
     }
 
-    private fun readMobileTotalBytes(): Long {
+    private fun readMobileRxBytes(): Long {
         val rx = TrafficStats.getMobileRxBytes()
+        return if (rx == TrafficStats.UNSUPPORTED.toLong()) -1L else rx
+    }
+
+    private fun readMobileTxBytes(): Long {
         val tx = TrafficStats.getMobileTxBytes()
-        if (rx == TrafficStats.UNSUPPORTED.toLong() || tx == TrafficStats.UNSUPPORTED.toLong()) return -1L
-        return rx + tx
+        return if (tx == TrafficStats.UNSUPPORTED.toLong()) -1L else tx
     }
 
     private fun isScreenInteractive(): Boolean {

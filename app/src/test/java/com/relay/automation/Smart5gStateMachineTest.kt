@@ -3,6 +3,7 @@ package com.relay.automation
 import com.relay.automation.model.TriggerSpec
 import com.relay.automation.model.Workflow
 import com.relay.automation.model.WorkflowKind
+import com.relay.automation.service.ConnectivityProbe
 import com.relay.automation.service.ModemWriter
 import com.relay.automation.service.NetMode
 import com.relay.automation.service.RelayForegroundService
@@ -69,7 +70,7 @@ class Smart5gStateMachineTest {
     }
 
     @Test
-    fun boostTo5gAfter5SecondsAndDropTo4gWhenIdle() = runBlocking {
+    fun boostTo5gAfterWindowAndDropTo4gWhenIdle() = runBlocking {
         var now = 1_000_000L
         val modem = FakeModemWriter()
         val monitor = FakeValidationMonitor()
@@ -88,21 +89,18 @@ class Smart5gStateMachineTest {
             delayFn = { now += it }
         )
 
-        // Sustained > 4 Mbps for 4s -> still 4G_IDLE
         engine.onThroughputSample(6.2)
         now += 4_000L
         engine.onThroughputSample(5.8)
         assertEquals(NetMode.FOUR_G_IDLE, engine.netMode)
         assertFalse(monitor.registered)
 
-        // Crosses 5s window -> enters 5G_BOOST and registers CellularValidationMonitor
         now += 1_000L
         engine.onThroughputSample(7.1)
         assertEquals(NetMode.FIVE_G_BOOST, engine.netMode)
         assertTrue(monitor.registered)
         assertEquals(listOf("ENABLE_5G:${Smart5gConfig.DEFAULT_5G_MASK}"), modem.calls)
 
-        // Sustained < 1.5 Mbps for 10s -> drops to 4G_IDLE and unregisters monitor
         now += 1_000L
         engine.onThroughputSample(0.4)
         now += 10_000L
@@ -130,7 +128,6 @@ class Smart5gStateMachineTest {
             delayFn = { now += it }
         )
 
-        // Heavy download during 5-minute lock window -> must stay on 4G_IDLE
         engine.onThroughputSample(12.0)
         now += 10_000L
         engine.onThroughputSample(15.0)
@@ -138,7 +135,6 @@ class Smart5gStateMachineTest {
         assertTrue(modem.calls.isEmpty())
         assertFalse(monitor.registered)
 
-        // Advance past fiveg_lock_until -> heavy traffic boosts to 5G
         now = store.externalLockUntilMs + 1_000L
         engine.onThroughputSample(10.0)
         assertEquals(NetMode.FIVE_G_BOOST, engine.netMode)
@@ -147,30 +143,41 @@ class Smart5gStateMachineTest {
     }
 
     @Test
-    fun stallHealSucceedsWhenRevalidatedAfter6s() = runBlocking {
+    fun conditionBasedHealRecheckReturnsEarlyWhenConnectivityRecovers() = runBlocking {
         var now = 3_000_000L
         val modem = FakeModemWriter()
-        val monitor = FakeValidationMonitor(validatedNow = true)
+        val monitor = FakeValidationMonitor(validatedNow = false)
         val store = FakeStateStore()
+        var probeCalls = 0
+        val probe = ConnectivityProbe {
+            probeCalls++
+            // Simulate connectivity returning on 3rd check (~6s into a 20s max window)
+            probeCalls >= 3
+        }
         val engine = Smart5gStateEngine(
-            config = Smart5gConfig(healRecheckDelayMs = 6000L),
+            config = Smart5gConfig(
+                boostThresholdMbps = 4.0,
+                boostWindowSeconds = 5,
+                healRecheckDelayMs = 20_000L
+            ),
             modemWriter = modem,
             validationMonitor = monitor,
             stateStore = store,
             clockMs = { now },
-            delayFn = { now += it }
+            delayFn = { now += it },
+            connectivityProbe = probe,
+            postSwitchGraceMs = 0L
         )
 
-        // Enter 5G_BOOST
         engine.onThroughputSample(8.0)
         now += 5_000L
         engine.onThroughputSample(8.0)
         assertEquals(NetMode.FIVE_G_BOOST, engine.netMode)
 
-        // Stall confirmed -> svc data cycle -> re-check after 6s succeeds
         val start = now
         engine.onValidationStallConfirmed()
-        assertEquals(6000L, now - start)
+        val elapsed = now - start
+        assertTrue("Expected early return before 20s, was ${elapsed}ms", elapsed in 3000L..10_000L)
         assertEquals(NetMode.FIVE_G_BOOST, engine.netMode)
         assertFalse(engine.isHealing)
         assertEquals(0L, engine.fivegLockUntilMs)
@@ -182,51 +189,124 @@ class Smart5gStateMachineTest {
     }
 
     @Test
-    fun stallHealFailureDropsTo4gSetsPassiveLockAndExitsUnder10Seconds() = runBlocking {
+    fun postSwitchGracePeriodIgnoresPrematureStallAfterEnable5g() = runBlocking {
+        var now = 3_500_000L
+        val modem = FakeModemWriter()
+        val monitor = FakeValidationMonitor(validatedNow = false)
+        val store = FakeStateStore()
+        val engine = Smart5gStateEngine(
+            config = Smart5gConfig(mode = Smart5gMode.WATCHDOG_5G_FIRST, healRecheckDelayMs = 6000L),
+            modemWriter = modem,
+            validationMonitor = monitor,
+            stateStore = store,
+            clockMs = { now },
+            delayFn = { now += it },
+            postSwitchGraceMs = 20_000L
+        )
+
+        engine.onInitialize()
+        assertEquals(NetMode.FIVE_G_BOOST, engine.netMode)
+
+        // 5 seconds after enabling 5G -> inside 20s grace period -> must NOT cycle data or drop to 4G
+        now += 5_000L
+        engine.onValidationStallConfirmed()
+        assertEquals(NetMode.FIVE_G_BOOST, engine.netMode)
+        assertEquals(listOf("ENABLE_5G:${Smart5gConfig.DEFAULT_5G_MASK}"), modem.calls)
+
+        // Past 20s grace period -> real stall triggers heal and 4G fallback
+        now += 16_000L
+        engine.onValidationStallConfirmed()
+        assertEquals(NetMode.FOUR_G_IDLE, engine.netMode)
+        assertTrue(modem.calls.contains("CYCLE_DATA"))
+        assertTrue(modem.calls.contains("DROP_4G:${Smart5gConfig.DEFAULT_4G_MASK}"))
+    }
+
+    @Test
+    fun consecutiveStallsApplyExponentialBackoffAndResetAfterHealthyWindow() = runBlocking {
         var now = 4_000_000L
         val modem = FakeModemWriter()
         val monitor = FakeValidationMonitor(validatedNow = false)
         val store = FakeStateStore()
         val engine = Smart5gStateEngine(
-            config = Smart5gConfig(healRecheckDelayMs = 6000L, healLockDurationMs = 300_000L),
+            config = Smart5gConfig(
+                mode = Smart5gMode.WATCHDOG_5G_FIRST,
+                healRecheckDelayMs = 6000L,
+                healLockDurationMs = 300_000L
+            ),
             modemWriter = modem,
             validationMonitor = monitor,
             stateStore = store,
             clockMs = { now },
-            delayFn = { now += it }
+            delayFn = { now += it },
+            postSwitchGraceMs = 0L
         )
 
-        // Enter 5G_BOOST
-        engine.onThroughputSample(9.0)
-        now += 5_000L
-        engine.onThroughputSample(9.0)
-        assertEquals(NetMode.FIVE_G_BOOST, engine.netMode)
+        engine.onInitialize()
 
-        // Stall confirmed -> cycle data -> 6s later still not validated -> 4G_HEAL_LOCK -> 4G_IDLE immediately
-        val healStart = now
+        // 1st stall -> 5m (300_000ms)
         engine.onValidationStallConfirmed()
-        val healElapsed = now - healStart
-        assertTrue("Heal must complete under 10s, was ${healElapsed}ms", healElapsed < 10_000L)
-        assertEquals(NetMode.FOUR_G_IDLE, engine.netMode)
-        assertFalse(engine.isHealing)
-        assertFalse(monitor.registered)
+        assertEquals(1, engine.consecutiveStalls)
         assertEquals(now + 300_000L, engine.fivegLockUntilMs)
-        assertEquals(
-            listOf(
-                "ENABLE_5G:${Smart5gConfig.DEFAULT_5G_MASK}",
-                "CYCLE_DATA",
-                "DROP_4G:01001111101111111111"
+
+        // Restore after 5m, stall again after 2m -> 2nd stall -> 15m (900_000ms)
+        now = engine.fivegLockUntilMs + 1_000L
+        engine.onHealLockExpired()
+        assertEquals(NetMode.FIVE_G_BOOST, engine.netMode)
+        now += 120_000L
+        engine.onValidationStallConfirmed()
+        assertEquals(2, engine.consecutiveStalls)
+        assertEquals(now + 900_000L, engine.fivegLockUntilMs)
+
+        // Restore after 15m, stall again after 2m -> 3rd stall -> 30m (1_800_000ms)
+        now = engine.fivegLockUntilMs + 1_000L
+        engine.onHealLockExpired()
+        now += 120_000L
+        engine.onValidationStallConfirmed()
+        assertEquals(3, engine.consecutiveStalls)
+        assertEquals(now + 1_800_000L, engine.fivegLockUntilMs)
+
+        // Restore after 30m, stay healthy for 11m (>10m), then stall -> resets back to streak #1 (5m)
+        now = engine.fivegLockUntilMs + 1_000L
+        engine.onHealLockExpired()
+        now += 660_000L
+        engine.onValidationStallConfirmed()
+        assertEquals(1, engine.consecutiveStalls)
+        assertEquals(now + 300_000L, engine.fivegLockUntilMs)
+    }
+
+    @Test
+    fun silentStallTriggersHealWhenProbeFails() = runBlocking {
+        var now = 4_500_000L
+        val modem = FakeModemWriter()
+        val monitor = FakeValidationMonitor(validatedNow = false)
+        val store = FakeStateStore()
+        val engine = Smart5gStateEngine(
+            config = Smart5gConfig(
+                mode = Smart5gMode.WATCHDOG_5G_FIRST,
+                healRecheckDelayMs = 6000L,
+                healLockDurationMs = 300_000L
             ),
-            modem.calls
+            modemWriter = modem,
+            validationMonitor = monitor,
+            stateStore = store,
+            clockMs = { now },
+            delayFn = { now += it },
+            connectivityProbe = ConnectivityProbe { false },
+            postSwitchGraceMs = 20_000L
         )
 
-        // Subsequent >4 Mbps throughput on 4G must NOT crash-loop back to 5G before 5 minutes expire
-        now += 10_000L
-        engine.onThroughputSample(12.0)
-        now += 6_000L
-        engine.onThroughputSample(12.0)
+        engine.onInitialize()
+        now += 25_000L // past grace period
+
+        // 4 consecutive samples of TX >= 1024B with 0 RX bytes -> probe fails -> triggers heal & 4G lock
+        repeat(3) {
+            engine.onSilentTrafficSample(deltaTxBytes = 2048L, deltaRxBytes = 0L)
+            assertEquals(NetMode.FIVE_G_BOOST, engine.netMode)
+        }
+        engine.onSilentTrafficSample(deltaTxBytes = 2048L, deltaRxBytes = 0L)
         assertEquals(NetMode.FOUR_G_IDLE, engine.netMode)
-        assertEquals(3, modem.calls.size)
+        assertTrue(modem.calls.contains("CYCLE_DATA"))
+        assertTrue(modem.calls.contains("DROP_4G:${Smart5gConfig.DEFAULT_4G_MASK}"))
     }
 
     @Test
@@ -236,7 +316,7 @@ class Smart5gStateMachineTest {
         val monitor = FakeValidationMonitor()
         val store = FakeStateStore()
         val engine = Smart5gStateEngine(
-            config = Smart5gConfig(),
+            config = Smart5gConfig(boostThresholdMbps = 4.0, boostWindowSeconds = 5),
             modemWriter = modem,
             validationMonitor = monitor,
             stateStore = store,
@@ -250,20 +330,17 @@ class Smart5gStateMachineTest {
         engine.onThroughputSample(8.0)
         assertEquals(NetMode.FIVE_G_BOOST, engine.netMode)
 
-        // Screen OFF -> sampler stops, monitor unregisters, drops to 4G_IDLE
         engine.onScreenChanged(false)
         assertFalse(engine.shouldRunSampler())
         assertEquals(NetMode.FOUR_G_IDLE, engine.netMode)
         assertFalse(monitor.registered)
         assertEquals("DROP_4G:${Smart5gConfig.DEFAULT_4G_MASK}", modem.calls.last())
 
-        // Screen ON + Wi-Fi ON -> sampler stays stopped
         engine.onScreenChanged(true)
         assertTrue(engine.shouldRunSampler())
         engine.onWifiChanged(true)
         assertFalse(engine.shouldRunSampler())
 
-        // Wi-Fi OFF -> sampler can run again
         engine.onWifiChanged(false)
         assertTrue(engine.shouldRunSampler())
     }
@@ -303,6 +380,7 @@ class Smart5gStateMachineTest {
         val engine = Smart5gStateEngine(
             config = Smart5gConfig(
                 mode = Smart5gMode.WATCHDOG_5G_FIRST,
+                healRecheckDelayMs = 6000L,
                 healLockDurationMs = 300_000L,
                 refreshDataOnStall = true,
                 fallbackTo4gOnStall = true,
@@ -313,27 +391,27 @@ class Smart5gStateMachineTest {
             validationMonitor = monitor,
             stateStore = store,
             clockMs = { now },
-            delayFn = { ms -> now += ms }
+            delayFn = { ms -> now += ms },
+            postSwitchGraceMs = 0L
         )
 
         assertFalse(engine.shouldRunSampler())
+        assertTrue(engine.shouldRunSilentMonitor())
         engine.onInitialize()
         assertEquals(NetMode.FIVE_G_BOOST, engine.netMode)
         assertTrue(monitor.registered)
         assertEquals(listOf("ENABLE_5G:11001111101111111111"), modem.calls)
 
-        // Screen off should NOT drop to 4G when dropTo4gOnScreenOff = false
         engine.onScreenChanged(false)
         assertEquals(NetMode.FIVE_G_BOOST, engine.netMode)
+        assertFalse(engine.shouldRunSilentMonitor())
 
-        // Confirmed stall -> cycles data -> still invalid -> falls back to 4G for 5 min
         engine.onValidationStallConfirmed()
         assertEquals(NetMode.FOUR_G_IDLE, engine.netMode)
         assertEquals(now + 300_000L, engine.fivegLockUntilMs)
         assertTrue(modem.calls.contains("CYCLE_DATA"))
         assertTrue(modem.calls.contains("DROP_4G:01001111101111111111"))
 
-        // After 5 min lock expires -> auto-restores 5G
         now += 300_000L
         engine.onHealLockExpired()
         assertEquals(NetMode.FIVE_G_BOOST, engine.netMode)
@@ -351,7 +429,8 @@ class Smart5gStateMachineTest {
             modemWriter = modem,
             validationMonitor = monitor,
             stateStore = store,
-            callStateProvider = { inCall }
+            callStateProvider = { inCall },
+            postSwitchGraceMs = 0L
         )
         inCall = false
         engine.onInitialize()

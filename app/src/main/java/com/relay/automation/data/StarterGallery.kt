@@ -125,7 +125,7 @@ object StarterGallery {
         Workflow(
             id = "tpl_smart_5g_boost",
             name = "Smart 5G Boost & Stall Healer",
-            description = "Unified zero-overhead state machine: boosts to 5G above 4 Mbps (5s), drops to 4G below 1.5 Mbps or on Screen Off / Wi-Fi, heals 5G stalls via svc data cycle, and gates 5G for 5 min with passive fiveg_lock_until.",
+            description = "Stays on stable 4G by default, boosts to 5G above 8 Mbps (8s), holds 5G for 90s idle before dropping, heals stalls (with 20s recheck & silent-stall probe), and backs off 5m/15m/30m on bad 5G towers.",
             kind = WorkflowKind.RULE,
             enabled = false,
             accentHex = 0xFF00695C,
@@ -134,14 +134,17 @@ object StarterGallery {
         ),
         Workflow(
             id = "tpl_5g_watchdog",
-            name = "5G Drop Watchdog (Auto-Heal + 4G 5m)",
-            description = "Stays on 5G, refreshes mobile data when internet stalls, switches to 4G for 5 minutes if still dropped, and auto-restores 5G. Pauses during calls and Wi-Fi.",
+            name = "5G Drop Watchdog (Auto-Heal + Smart Backoff)",
+            description = "Stays on 5G, detects drops & silent blackholes, heals data with a 20s validation window, falls back to 4G with 5m -> 15m -> 30m backoff on repeat drops, and auto-restores 5G. Pauses during calls and Wi-Fi.",
             kind = WorkflowKind.RULE,
             enabled = false,
             accentHex = 0xFF00796B,
             triggers = listOf(
                 TriggerSpec.Smart5gBoost(
                     mode = "WATCHDOG_5G_FIRST",
+                    stallDebounceMs = 7000L,
+                    healRecheckDelayMs = 20_000L,
+                    healLockDurationMs = 300_000L,
                     refreshDataOnStall = true,
                     fallbackTo4gOnStall = true,
                     autoRestore5gAfterLock = true,
